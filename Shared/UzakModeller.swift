@@ -45,6 +45,56 @@ struct AksiyonOnerisi: Codable, Identifiable, Equatable {
 }
 
 
+/// Asistanın sana sunduğu soru ya da öneri kartı.
+struct Kart: Codable, Identifiable, Equatable {
+    enum Tur: String, Codable { case soru, oneri, gorev, bilgi }
+    enum Durum: String, Codable {
+        case bekliyor, cevaplandi, onaylandi, reddedildi
+        case kendiOnerisi = "kendi önerisiyle kapattı"
+        case yapildi = "kendisi yaptı"
+    }
+    var id = UUID()
+    var tur: Tur
+    var baslik: String
+    var aciklama: String = ""
+    var proje: String? = nil
+    /// Öneri onaylanırsa ilgili projede Claude Code'a verilecek istek
+    var claudeIstek: String? = nil
+    /// tur == .gorev için önerilen tarih/saat
+    var gorevTarih: String? = nil
+    var gorevSaat: String? = nil
+    var olusturma: Date = .now
+    var durum: Durum = .bekliyor
+    var cevap: String? = nil
+    /// Kart üzerine asistanla yapılan konuşma
+    var mesajlar: [SohbetMesaji]? = nil
+    /// Kart konuşmasının claude oturumu
+    var oturum: String? = nil
+    var redNedeni: String? = nil
+    /// Ertelendiyse bu ana kadar bekleyenlerde görünmez
+    var erteleBitis: Date? = nil
+
+    var ertelendi: Bool { (erteleBitis ?? .distantPast) > .now }
+
+    var konusmaVar: Bool { !(mesajlar ?? []).isEmpty }
+    var kullaniciMesajlari: [String] { (mesajlar ?? []).filter { $0.rol == .sen }.map(\.metin) }
+}
+
+struct Gorev: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var baslik: String
+    /// "yyyy-MM-dd"; nil = her gün geçerli değil, sadece açık iş
+    var tarih: String? = nil
+    /// "HH:mm"; doluysa o saatte bildirim gelir
+    var saat: String? = nil
+    /// "gunluk" = her gün tekrar eder
+    var tekrar: String? = nil
+    var tamam: Bool = false
+    var tamamTarih: String? = nil
+    var kaynak: String = "sen"
+    var bildirildi: String? = nil   // son bildirim günü
+}
+
 // MARK: - Uzak protokol
 
 /// QR kodundaki eşleme bilgisi
@@ -55,41 +105,133 @@ struct EslemeBilgisi: Codable, Equatable {
     var macAdi: String
 }
 
-/// Telefondan Mac'e
+/// Telefondan Mac'e. `istekId` doluysa Mac cevabı aynı kimlikle döndürür.
 struct UzakIstek: Codable {
-    enum Tip: String, Codable { case merhaba, sohbetGonder, soruCevap, aksiyonAl, apnsKaydet }
+    enum Tip: String, Codable {
+        case merhaba, apnsKaydet
+        // Sohbet
+        case sohbetGonder, yeniSohbet, arsivDetay, sohbeteDevam, arsivSil
+        // Öneri / izin
+        case aksiyonAl, soruCevap
+        // Şimdi
+        case dusun, brifing, bekciTara, donus, duraklat, devamEt, olaylar
+        // Kartlar
+        case kartYaz, kartIslem, kartAksiyon, kartGuncelle
+        // Yapılacaklar
+        case gorevEkle, gorevDegistir, gorevSil
+        // Terminal
+        case terminalEkran, terminalYaz, terminalTus, terminalKapat, yeniKabuk, projeler
+        // Ben
+        case ben, benKaydet, ayarlarKaydet
+    }
     var tip: Tip
+    var istekId: String? = nil
     var token: String? = nil        // merhaba
     var cihaz: String? = nil        // merhaba / apnsKaydet
-    var metin: String? = nil        // sohbetGonder
+    var metin: String? = nil        // sohbet, kart cevabı, red nedeni, terminale yazı, ben.md…
     var soruId: UUID? = nil         // soruCevap
     var secimNo: String? = nil      // soruCevap; nil = reddet (Esc)
     var mesajId: UUID? = nil        // aksiyonAl
     var aksiyonId: UUID? = nil      // aksiyonAl
+    var kartId: UUID? = nil         // kart işlemleri; aksiyonAl kart konuşmasındaysa
+    var islem: String? = nil        // kartIslem: onayla, reddet, tamamla, gec, yaptim, ertele, ertelemeyiKaldir, kendiOnerisi
+    var sure: Double? = nil         // ertele (sn; nil = yarın sabah) / duraklat (dk; nil = yarın sabah)
+    var kart: Kart? = nil           // kartGuncelle
+    var gorevId: UUID? = nil
+    var saat: String? = nil         // gorevEkle "HH:mm"
+    var hergun: Bool? = nil         // gorevEkle
+    var arsivId: UUID? = nil
+    var terminalId: String? = nil
+    var tus: String? = nil          // terminalTus: esc, ctrlc, enter, yukari, asagi, tab
+    var proje: String? = nil        // donus / yeniKabuk
+    var ayarlar: UzakAyarlar? = nil
     var apnsToken: String? = nil    // apnsKaydet
     var apnsOrtam: String? = nil    // "development" | "production"
 }
 
 /// Mac'ten telefona
 struct UzakYanit: Codable {
-    enum Tip: String, Codable { case durum, tamam, hata }
+    enum Tip: String, Codable { case durum, tamam, hata, veri }
     var tip: Tip
+    var istekId: String? = nil
     var durum: UzakDurum? = nil
     var mesaj: String? = nil
+    // tip == .veri
+    var metin: String? = nil            // terminal ekranı, olay özeti, ben.md
+    var metin2: String? = nil           // öğrenilenler
+    var liste: [String]? = nil          // proje adları
+    var mesajlar: [SohbetMesaji]? = nil // arşiv sohbeti
+}
+
+/// Telefondan değiştirilebilen ayarlar
+struct UzakAyarlar: Codable, Equatable {
+    var gunlukSoruLimiti: Int
+    var dusunmeAraligiDk: Int
+    var dusunmeModeli: String
+    var sohbetModeli: String
+    var sabahBrifingi: Bool
+    var bekciAktif: Bool
+    var mailAktif: Bool
 }
 
 struct UzakDurum: Codable, Equatable {
     var macAdi: String
+    // Sohbet
     var sohbet: [SohbetMesaji]
     var sohbetBekliyor: Bool
+    var arsiv: [UzakArsiv]
+    // Terminal
     var terminaller: [UzakTerminal]
+    // Kartlar
+    var kartlar: [Kart]                 // bekleyen + ertelenen + son 30 geçmiş
+    var kartBekliyor: [UUID]            // asistanın cevap yazdığı kartlar
     var bekleyenKart: Int
+    // Yapılacaklar
+    var gorevler: [Gorev]
+    var bugun: String                   // Mac'e göre bugünün tarihi (yyyy-MM-dd)
+    // Şimdi
+    var simdi: String
+    var simdiProje: String?
+    var durumNotu: String?
+    var sonDusunme: Date?
+    var dusunuyor: Bool
+    var sonHata: String?
+    var brifingHazirlaniyor: Bool
+    var duraklatBitis: Date?
+    var bugunProjeler: [UzakProjeSure]
+    var bekci: [UzakBulgu]
+    var bekciTariyor: Bool
+    var sonBekciTarama: Date?
+    // Ben / sağlık
+    var ayarlar: UzakAyarlar
+    var beyinDurumu: String             // iyi, uyari, hata, bilinmiyor
+    var beyinNotu: String?
+    var hookKurulu: Bool
+    var erisimIzni: Bool
+}
+
+struct UzakArsiv: Codable, Equatable, Identifiable {
+    var id: UUID
+    var baslik: String
+    var ozet: String?
+    var bitis: Date
+    var mesajSayisi: Int
 }
 
 struct UzakTerminal: Codable, Equatable, Identifiable {
     var id: String
     var ad: String
     var kabuk: Bool
-    var durum: String       // "çalışıyor", "sıra sende", "izin bekliyor", "kapandı"…
+    var durum: String       // "çalışıyor", "sıra sende", "izin bekliyor", "açık", "kapandı"
     var istek: String
+}
+
+struct UzakProjeSure: Codable, Equatable { var ad: String; var dakika: Int }
+
+struct UzakBulgu: Codable, Equatable, Identifiable {
+    var id: String
+    var proje: String
+    var baslik: String
+    var aciklama: String
+    var oncelik: Int        // 0 acil, 1 önemli, 2 bilgi
 }

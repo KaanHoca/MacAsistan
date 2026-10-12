@@ -10,11 +10,54 @@ struct KokView: View {
             if baglanti.esleme == nil {
                 EslemeView()
             } else {
-                SohbetEkrani()
+                AnaSekmeler()
             }
             if kilit.kilitli {
                 KilitPerdesi()
             }
+        }
+    }
+}
+
+/// Mac'teki kenar çubuğunun karşılığı: aynı sekmeler, aynı simgeler, aynı rozetler
+private struct AnaSekmeler: View {
+    @EnvironmentObject var baglanti: Baglanti
+    @SceneStorage("sekme") private var sekme: MobilSekme = .sohbet
+
+    var body: some View {
+        TabView(selection: $sekme) {
+            ForEach(MobilSekme.allCases) { s in
+                ekran(s)
+                    .tabItem { Label(s.rawValue, systemImage: s.ikon) }
+                    .tag(s)
+                    .badge(rozet(s))
+            }
+        }
+        #if DEBUG
+        .onAppear {
+            let e = ProcessInfo.processInfo.environment["MACASISTAN_SEKME"]
+            if let s = e.flatMap(MobilSekme.init(rawValue:)) { sekme = s } else if e == "Ben" { sekme = .simdi }
+        }
+        #endif
+    }
+
+    @ViewBuilder private func ekran(_ s: MobilSekme) -> some View {
+        switch s {
+        case .simdi: SimdiEkrani()
+        case .kartlar: SorularEkrani()
+        case .sohbet: SohbetEkrani()
+        case .terminal: TerminalEkrani()
+        case .gorevler: GorevlerEkrani()
+        }
+    }
+
+    private func rozet(_ s: MobilSekme) -> Int {
+        guard let v = baglanti.veri else { return 0 }
+        switch s {
+        case .kartlar: return v.bekleyenKart
+        case .terminal: return v.terminaller.filter { $0.durum == "izin bekliyor" || $0.durum == "sıra sende" }.count
+        case .gorevler: return v.gorevler.filter { !$0.tamam(bugun: v.bugun) }.count
+        default: return 0
         }
     }
 }
@@ -110,206 +153,6 @@ struct QRTarayici: UIViewControllerRepresentable {
                     return
                 }
             }
-        }
-    }
-}
-
-// MARK: - Sohbet
-
-struct SohbetEkrani: View {
-    @EnvironmentObject var baglanti: Baglanti
-    @State private var metin = ""
-    @State private var terminaller = false
-    @FocusState private var odak: Bool
-
-    private var mesajlar: [SohbetMesaji] { baglanti.veri?.sohbet ?? [] }
-    private var bekliyor: Bool { baglanti.veri?.sohbetBekliyor ?? false }
-    private var bagli: Bool { baglanti.durum == .bagli }
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                durumSeridi
-                ScrollViewReader { kaydir in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(mesajlar) { m in MobilBalon(mesaj: m).id(m.id) }
-                            if bekliyor {
-                                HStack(spacing: 6) { ProgressView(); Text("Düşünüyor…").foregroundStyle(.secondary) }
-                                    .id("bekliyor")
-                            }
-                        }
-                        .padding(12)
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .onChange(of: mesajlar.last?.id) { _, id in
-                        withAnimation { kaydir.scrollTo(bekliyor ? "bekliyor" : id as AnyHashable?, anchor: .bottom) }
-                    }
-                    .onAppear { kaydir.scrollTo(mesajlar.last?.id, anchor: .bottom) }
-                }
-                Divider()
-                girisCubugu
-            }
-            .navigationTitle(baglanti.veri?.macAdi ?? baglanti.esleme?.macAdi ?? "MacAsistan")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { terminaller = true } label: {
-                        Label("Terminaller", systemImage: "terminal")
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        let n = baglanti.veri?.terminaller.filter { $0.durum != "kapandı" }.count ?? 0
-                        if n > 0 {
-                            Text("\(n)").font(.caption2.bold()).padding(3).background(.orange, in: Circle()).offset(x: 8, y: -6)
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Yeniden bağlan") { baglanti.kes(); baglanti.baglan() }
-                        Button("Eşlemeyi kaldır", role: .destructive) { baglanti.eslemeyiSil() }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                }
-            }
-            .sheet(isPresented: $terminaller) { TerminalListesi() }
-            .alert("MacAsistan", isPresented: Binding(get: { baglanti.uyari != nil }, set: { if !$0 { baglanti.uyari = nil } })) {
-                Button("Tamam") { baglanti.uyari = nil }
-            } message: { Text(baglanti.uyari ?? "") }
-        }
-    }
-
-    @ViewBuilder private var durumSeridi: some View {
-        switch baglanti.durum {
-        case .bagli: EmptyView()
-        case .baglaniyor:
-            Label("Mac'e bağlanıyor…", systemImage: "antenna.radiowaves.left.and.right")
-                .font(.caption).frame(maxWidth: .infinity).padding(6).background(.yellow.opacity(0.2))
-        case .kopuk(let neden):
-            Label(neden, systemImage: "wifi.exclamationmark")
-                .font(.caption).frame(maxWidth: .infinity).padding(6).background(.red.opacity(0.15))
-        case .eslenmedi: EmptyView()
-        }
-    }
-
-    private var girisCubugu: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Mac'teki asistana yaz…", text: $metin, axis: .vertical)
-                .lineLimit(1...5)
-                .textFieldStyle(.roundedBorder)
-                .focused($odak)
-            Button {
-                let m = metin.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !m.isEmpty else { return }
-                baglanti.sohbetGonder(m)
-                metin = ""
-            } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
-            .disabled(!bagli || bekliyor || metin.trimmingCharacters(in: .whitespaces).isEmpty)
-        }
-        .padding(10)
-    }
-}
-
-struct MobilBalon: View {
-    @EnvironmentObject var baglanti: Baglanti
-    let mesaj: SohbetMesaji
-
-    var body: some View {
-        HStack {
-            if mesaj.rol == .sen { Spacer(minLength: 40) }
-            VStack(alignment: .leading, spacing: 8) {
-                Text(Self.markdown(mesaj.metin)).textSelection(.enabled)
-                ForEach(mesaj.aksiyonlar ?? []) { a in aksiyonKutusu(a) }
-                if let s = mesaj.terminalSorusu { soruKutusu(s) }
-            }
-            .padding(10)
-            .background(mesaj.rol == .sen ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 14))
-            if mesaj.rol == .asistan { Spacer(minLength: 40) }
-        }
-    }
-
-    static func markdown(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
-    }
-
-    private func aksiyonKutusu(_ a: AksiyonOnerisi) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label((a.kabuk == true ? "Komut" : "Claude Code") + (a.proje.map { " · \($0)" } ?? ""),
-                  systemImage: a.kabuk == true ? "apple.terminal" : "terminal")
-                .font(.caption.bold()).foregroundStyle(.orange)
-            Text(a.istek).font(a.kabuk == true ? .callout.monospaced() : .callout)
-            if a.baslatildi != nil {
-                Label(a.sonuc ?? "Başlatıldı", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
-            } else {
-                Button { baglanti.aksiyonAl(mesaj: mesaj.id, aksiyon: a.id) } label: {
-                    Label(a.kabuk == true ? "Onayla ve çalıştır" : "Onayla ve başlat", systemImage: "play.fill")
-                }
-                .buttonStyle(.borderedProminent).tint(.orange).controlSize(.small)
-                .disabled(baglanti.durum != .bagli)
-            }
-        }
-        .padding(8)
-        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func soruKutusu(_ s: TerminalSorusu) -> some View {
-        let bekliyor = baglanti.veri?.terminaller.first { $0.id == s.oturum }?.durum == "izin bekliyor"
-        return VStack(alignment: .leading, spacing: 6) {
-            if !s.ayrinti.isEmpty {
-                Text(s.ayrinti).font(.caption.monospaced()).padding(6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.black.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
-            }
-            Text(s.soru).font(.callout.weight(.medium))
-            if let c = s.cevap {
-                Label(c == "geçersiz" ? "Gönderilmedi: soru artık ekranda yoktu" : "Cevap: \(c)",
-                      systemImage: c == "geçersiz" ? "exclamationmark.triangle" : "checkmark.circle.fill")
-                    .font(.caption).foregroundStyle(c == "geçersiz" ? .orange : .green)
-            } else if bekliyor {
-                ForEach(s.secenekler, id: \.self) { sec in
-                    Button { baglanti.cevapla(soru: s.id, secimNo: sec.no) } label: {
-                        Text("\(sec.no). \(sec.metin)").frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.bordered).controlSize(.small).tint(sec.no == "1" ? .orange : nil)
-                }
-                Button("Reddet", role: .destructive) { baglanti.cevapla(soru: s.id, secimNo: nil) }
-                    .controlSize(.small)
-            } else {
-                Text("Bu soru artık beklemiyor.").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(8)
-        .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        .disabled(baglanti.durum != .bagli)
-    }
-}
-
-struct TerminalListesi: View {
-    @EnvironmentObject var baglanti: Baglanti
-    @Environment(\.dismiss) private var kapat
-
-    var body: some View {
-        NavigationStack {
-            List(baglanti.veri?.terminaller ?? []) { t in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Image(systemName: t.kabuk ? "apple.terminal" : "terminal")
-                        Text(t.ad).font(.headline)
-                        Spacer()
-                        Text(t.durum).font(.caption)
-                            .foregroundStyle(t.durum == "izin bekliyor" ? .orange : t.durum == "çalışıyor" ? .blue : .secondary)
-                    }
-                    if !t.istek.isEmpty { Text(t.istek).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                }
-            }
-            .overlay {
-                if (baglanti.veri?.terminaller ?? []).isEmpty {
-                    ContentUnavailableView("Açık terminal yok", systemImage: "terminal")
-                }
-            }
-            .navigationTitle("Terminaller")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Kapat") { kapat() } }
         }
     }
 }

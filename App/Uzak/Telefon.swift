@@ -132,7 +132,7 @@ final class Telefon: ObservableObject {
     // MARK: Push
 
     /// Kullanıcı Mac başında mı (son 2 dk'da girdi var ve ekran kilitli değil)
-    private var macBasinda: Bool {
+    var macBasinda: Bool {
         let kilitli = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
         if kilitli { return false }
         let tipler: [CGEventType] = [.mouseMoved, .keyDown, .leftMouseDown, .scrollWheel]

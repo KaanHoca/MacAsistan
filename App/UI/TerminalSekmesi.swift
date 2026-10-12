@@ -244,7 +244,7 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
     }
 
     /// Görünür ekran + son `satir` satırlık geçmiş, sarılmış satırlar birleştirilmiş
-    private func ekran(_ o: TerminalOturumu, satir: Int) -> String? {
+    func ekran(_ o: TerminalOturumu, satir: Int) -> String? {
         guard Tmux.kurulu, !o.bitti else { return nil }
         return Tmux.calistir(["capture-pane", "-p", "-J", "-t", "=\(o.id):", "-S", "-\(satir)"])
     }
@@ -462,8 +462,18 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
     // MARK: Gösterme
 
     func goster() {
+        // Kullanıcı Mac başında değilse (ör. telefondan iş başlattıysa) pencereyi öne fırlatma
+        guard Telefon.shared.macBasinda else { return }
         AnaPencere.goster(.terminal)
         odakla()
+    }
+
+    /// Telefondan gelen tuş: kısayol adı → terminale gidecek bayt dizisi
+    func tusGonder(_ o: TerminalOturumu, _ tus: String) {
+        let diziler = ["esc": "\u{1b}", "ctrlc": "\u{03}", "enter": "\r", "yukari": "\u{1b}[A",
+                       "asagi": "\u{1b}[B", "tab": "\t", "1": "1", "2": "2", "3": "3", "4": "4"]
+        guard !o.bitti, let d = diziler[tus] else { return }
+        o.gorunum.send(source: o.gorunum, data: ArraySlice(Array(d.utf8)))
     }
 
     func odakla() {
@@ -474,7 +484,7 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
 
     /// Kullanıcı şu an bu oturuma bakıyor mu (bakıyorsa bildirim gereksiz)
     func bakiliyor(_ o: TerminalOturumu) -> Bool {
-        AnaPencere.onde && AppState.shared.sekme == .terminal && secili == o.id
+        Telefon.shared.macBasinda && AnaPencere.onde && AppState.shared.sekme == .terminal && secili == o.id
     }
 
     /// ClaudeObserver'ın hook'lardan derlediği durumla eşitle

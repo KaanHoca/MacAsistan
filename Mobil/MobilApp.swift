@@ -39,6 +39,13 @@ final class Kilit: ObservableObject {
 
     func ac() {
         guard kilitli, !soruluyor else { return }
+        #if DEBUG
+        // Simülatörde ekran görüntüsü testleri için
+        if ProcessInfo.processInfo.environment["MACASISTAN_KILITSIZ"] == "1" {
+            kilitli = false
+            return
+        }
+        #endif
         let c = LAContext()
         var hata: NSError?
         guard c.canEvaluatePolicy(.deviceOwnerAuthentication, error: &hata) else {

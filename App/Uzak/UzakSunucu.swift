@@ -118,39 +118,152 @@ final class UzakSunucu {
         guard i.dogrulandi else {
             dogrula(istek, i); return
         }
+        let id = istek.istekId
+        func tamam() { gonder(UzakYanit(tip: .tamam, istekId: id), i) }
+        func hata(_ m: String) { gonder(UzakYanit(tip: .hata, istekId: id, mesaj: m), i) }
+        func veriGonder(metin: String? = nil, metin2: String? = nil, liste: [String]? = nil, mesajlar: [SohbetMesaji]? = nil) {
+            gonder(UzakYanit(tip: .veri, istekId: id, metin: metin, metin2: metin2, liste: liste, mesajlar: mesajlar), i)
+        }
         let s = AppState.shared
+        let t = TerminalYonetici.shared
+        let kart = istek.kartId.flatMap { k in s.kartlar.first { $0.id == k } }
+        let terminal = istek.terminalId.flatMap { k in t.oturumlar.first { $0.id == k } }
+
         switch istek.tip {
         case .merhaba:
-            gonder(UzakYanit(tip: .durum, durum: durum()), i)
-        case .sohbetGonder:
-            guard let m = istek.metin?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty else { break }
-            guard !s.sohbetBekliyor else {
-                gonder(UzakYanit(tip: .hata, mesaj: "Asistan önceki mesaja cevap yazıyor, biraz sonra tekrar dene."), i); return
-            }
-            s.gonder(m)
-            gonder(UzakYanit(tip: .tamam), i)
-        case .soruCevap:
-            guard let id = istek.soruId,
-                  let soru = s.sohbet.last(where: { $0.terminalSorusu?.id == id })?.terminalSorusu else {
-                gonder(UzakYanit(tip: .hata, mesaj: "Soru bulunamadı"), i); return
-            }
-            let secim = istek.secimNo.flatMap { no in soru.secenekler.first { $0.no == no } }
-            s.terminalSorusunuCevapla(id, secim: secim)
-            let sonuc = s.sohbet.last(where: { $0.terminalSorusu?.id == id })?.terminalSorusu?.cevap
-            gonder(sonuc == "geçersiz" ? UzakYanit(tip: .hata, mesaj: "Ekranda bu soru artık yok; gönderilmedi.")
-                                        : UzakYanit(tip: .tamam), i)
-        case .aksiyonAl:
-            guard let mid = istek.mesajId, let aid = istek.aksiyonId,
-                  let m = s.sohbet.first(where: { $0.id == mid }),
-                  let a = m.aksiyonlar?.first(where: { $0.id == aid }) else {
-                gonder(UzakYanit(tip: .hata, mesaj: "Öneri bulunamadı"), i); return
-            }
-            s.aksiyonBaslat(a, mesaj: mid)
-            gonder(UzakYanit(tip: .tamam), i)
+            gonder(UzakYanit(tip: .durum, istekId: id, durum: durum()), i)
         case .apnsKaydet:
-            guard let t = istek.apnsToken, !t.isEmpty else { break }
-            Telefon.shared.cihazKaydet(ad: istek.cihaz ?? i.cihaz, apnsToken: t, ortam: istek.apnsOrtam ?? "development")
-            gonder(UzakYanit(tip: .tamam), i)
+            guard let tk = istek.apnsToken, !tk.isEmpty else { return hata("Token yok") }
+            Telefon.shared.cihazKaydet(ad: istek.cihaz ?? i.cihaz, apnsToken: tk, ortam: istek.apnsOrtam ?? "development")
+            tamam()
+
+        // Sohbet
+        case .sohbetGonder:
+            guard let m = istek.metin?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty else { return hata("Boş mesaj") }
+            guard !s.sohbetBekliyor else { return hata("Asistan önceki mesaja cevap yazıyor, biraz sonra tekrar dene.") }
+            s.gonder(m); tamam()
+        case .yeniSohbet:
+            guard !s.sohbetBekliyor else { return hata("Asistan cevap yazarken yeni sohbet açılamaz.") }
+            s.yeniSohbet(); tamam()
+        case .arsivDetay:
+            guard let a = s.arsiv.first(where: { $0.id == istek.arsivId }) else { return hata("Sohbet bulunamadı") }
+            veriGonder(metin: a.ozet, mesajlar: a.mesajlar)
+        case .sohbeteDevam:
+            guard let a = s.arsiv.first(where: { $0.id == istek.arsivId }) else { return hata("Sohbet bulunamadı") }
+            s.sohbeteDevamEt(a); tamam()
+        case .arsivSil:
+            guard let a = s.arsiv.first(where: { $0.id == istek.arsivId }) else { return hata("Sohbet bulunamadı") }
+            s.arsivSil(a); tamam()
+
+        // Öneri / izin
+        case .aksiyonAl:
+            let liste = istek.kartId != nil ? (kart?.mesajlar ?? []) : s.sohbet
+            guard let mid = istek.mesajId, let m = liste.first(where: { $0.id == mid }),
+                  let a = m.aksiyonlar?.first(where: { $0.id == istek.aksiyonId }) else { return hata("Öneri bulunamadı") }
+            s.aksiyonBaslat(a, mesaj: mid, kart: istek.kartId); tamam()
+        case .soruCevap:
+            guard let sid = istek.soruId,
+                  let soru = s.sohbet.last(where: { $0.terminalSorusu?.id == sid })?.terminalSorusu else { return hata("Soru bulunamadı") }
+            let secim = istek.secimNo.flatMap { no in soru.secenekler.first { $0.no == no } }
+            s.terminalSorusunuCevapla(sid, secim: secim)
+            let sonuc = s.sohbet.last(where: { $0.terminalSorusu?.id == sid })?.terminalSorusu?.cevap
+            sonuc == "geçersiz" ? hata("Ekranda bu soru artık yok; gönderilmedi.") : tamam()
+
+        // Şimdi
+        case .dusun: Task { await s.dusun() }; tamam()
+        case .brifing: Task { await s.gunBrifingi() }; tamam()
+        case .bekciTara: Task { await s.bekciTara() }; tamam()
+        case .donus:
+            guard let p = istek.proje else { return hata("Proje yok") }
+            s.projeDonusKontrol(p, zorla: true); tamam()
+        case .duraklat: s.duraklat(dakika: istek.sure.map { Int($0) }); tamam()
+        case .devamEt: s.devamEt(); tamam()
+        case .olaylar:
+            veriGonder(metin: Brain.olayOzeti(s.sonOlaylar()))
+
+        // Kartlar
+        case .kartYaz:
+            guard let kart, let m = istek.metin, !m.isEmpty else { return hata("Kart bulunamadı") }
+            s.kartaYaz(kart, m); tamam()
+        case .kartIslem:
+            guard let kart else { return hata("Kart bulunamadı") }
+            switch istek.islem {
+            case "onayla": s.onayla(kart)
+            case "reddet": s.reddet(kart, neden: istek.metin)
+            case "gec": s.reddet(kart)
+            case "tamamla": s.soruyuTamamla(kart)
+            case "yaptim": s.yaptim(kart)
+            case "ertele": s.ertele(kart, sure: istek.sure)
+            case "ertelemeyiKaldir": s.ertelemeyiKaldir(kart)
+            case "kendiOnerisi": s.kendiOnerisiyleKapat(kart, metin: istek.metin)
+            case "aksiyonTaslagi": return veriGonder(metin: s.kartAksiyonTaslagi(kart))
+            default: return hata("Bilinmeyen işlem")
+            }
+            tamam()
+        case .kartAksiyon:
+            guard let kart, let m = istek.metin, !m.isEmpty else { return hata("Kart bulunamadı") }
+            s.kartAksiyonu(kart, istek: m); tamam()
+        case .kartGuncelle:
+            guard let k = istek.kart, s.kartlar.contains(where: { $0.id == k.id }) else { return hata("Kart bulunamadı") }
+            s.kartGuncelle(k); tamam()
+
+        // Yapılacaklar
+        case .gorevEkle:
+            guard let b = istek.metin?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty else { return hata("Boş iş") }
+            let hergun = istek.hergun ?? false
+            s.gorevEkle(Gorev(baslik: b, tarih: hergun ? nil : (istek.saat != nil ? Tarih.bugun : nil),
+                              saat: istek.saat, tekrar: hergun ? "gunluk" : nil))
+            tamam()
+        case .gorevDegistir:
+            guard let g = s.gorevler.first(where: { $0.id == istek.gorevId }) else { return hata("İş bulunamadı") }
+            s.gorevDegistir(g); tamam()
+        case .gorevSil:
+            guard let g = s.gorevler.first(where: { $0.id == istek.gorevId }) else { return hata("İş bulunamadı") }
+            s.gorevSil(g); tamam()
+
+        // Terminal
+        case .terminalEkran:
+            guard let terminal else { return hata("Terminal bulunamadı") }
+            guard let e = t.ekran(terminal, satir: 400) else { return veriGonder(metin: terminal.bitti ? "[kapandı]" : "Ekran okunamadı") }
+            // Sondaki boş satırları at
+            var satirlar = e.components(separatedBy: "\n")
+            while let son = satirlar.last, son.trimmingCharacters(in: .whitespaces).isEmpty { satirlar.removeLast() }
+            veriGonder(metin: satirlar.joined(separator: "\n"))
+        case .terminalYaz:
+            guard let terminal, let m = istek.metin else { return hata("Terminal bulunamadı") }
+            t.yaz(terminal, m); tamam()
+        case .terminalTus:
+            guard let terminal, let k = istek.tus else { return hata("Terminal bulunamadı") }
+            t.tusGonder(terminal, k); tamam()
+        case .terminalKapat:
+            guard let terminal else { return hata("Terminal bulunamadı") }
+            t.kapat(terminal); tamam()
+        case .yeniKabuk:
+            let o = t.yeniKabuk(proje: istek.proje)
+            gonder(UzakYanit(tip: .veri, istekId: id, metin: o.id), i)
+        case .projeler:
+            veriGonder(liste: YeniTerminalMenusu.projeAdlari())
+
+        // Ben
+        case .ben:
+            veriGonder(metin: Memory.oku(Paths.ben), metin2: Memory.oku(Paths.ogrenilenler))
+        case .benKaydet:
+            guard let m = istek.metin else { return hata("Boş") }
+            Memory.yaz(Paths.ben, m); tamam()
+        case .ayarlarKaydet:
+            guard let a = istek.ayarlar else { return hata("Ayar yok") }
+            s.ayarlar.gunlukSoruLimiti = min(max(a.gunlukSoruLimiti, 0), 15)
+            s.ayarlar.dusunmeAraligiDk = min(max(a.dusunmeAraligiDk, 15), 240)
+            let modeller = ["haiku", "sonnet", "opus"]
+            if modeller.contains(a.dusunmeModeli) { s.ayarlar.dusunmeModeli = a.dusunmeModeli }
+            if modeller.contains(a.sohbetModeli) { s.ayarlar.sohbetModeli = a.sohbetModeli }
+            s.ayarlar.sabahBrifingi = a.sabahBrifingi
+            s.ayarlar.bekciAktif = a.bekciAktif
+            let mailAcildi = a.mailAktif && !s.ayarlar.mailAktif
+            s.ayarlar.mailAktif = a.mailAktif
+            JSONDosya.yaz(Paths.ayarlar, s.ayarlar)
+            if mailAcildi { s.mailTara() }
+            tamam()
         }
     }
 
@@ -182,10 +295,14 @@ final class UzakSunucu {
     private func durum() -> UzakDurum {
         let s = AppState.shared
         let t = TerminalYonetici.shared
+        let gecmis = s.kartlar.filter { $0.durum != .bekliyor }.suffix(30)
+        let ay = s.ayarlar
         return UzakDurum(
             macAdi: Host.current().localizedName ?? "Mac",
             sohbet: Array(s.sohbet.suffix(80)),
             sohbetBekliyor: s.sohbetBekliyor,
+            arsiv: s.arsiv.prefix(60).map { UzakArsiv(id: $0.id, baslik: $0.baslik, ozet: $0.ozet, bitis: $0.bitis,
+                                                     mesajSayisi: $0.mesajlar.count) },
             terminaller: t.oturumlar.map { o in
                 let durum: String
                 if o.soru != nil { durum = "izin bekliyor" }
@@ -199,7 +316,31 @@ final class UzakSunucu {
                 }
                 return UzakTerminal(id: o.id, ad: o.ad, kabuk: o.tur == .kabuk, durum: durum, istek: o.istek)
             },
-            bekleyenKart: s.bekleyenKartlar.count)
+            kartlar: s.kartlar.filter { $0.durum == .bekliyor } + gecmis,
+            kartBekliyor: Array(s.kartBekliyor),
+            bekleyenKart: s.bekleyenKartlar.count,
+            gorevler: s.gorevler,
+            bugun: Tarih.bugun,
+            simdi: s.simdiMetni,
+            simdiProje: s.simdi?.proje,
+            durumNotu: s.durumNotu,
+            sonDusunme: s.sonDusunme,
+            dusunuyor: s.dusunuyor,
+            sonHata: s.sonHata,
+            brifingHazirlaniyor: s.brifingHazirlaniyor,
+            duraklatBitis: s.duraklatildi ? s.duraklatBitis : nil,
+            bugunProjeler: s.bugunProjeler.prefix(8).map { UzakProjeSure(ad: $0.0, dakika: $0.1) },
+            bekci: s.bekciBulgulari.map { UzakBulgu(id: $0.anahtar, proje: $0.proje, baslik: $0.baslik,
+                                                    aciklama: $0.aciklama, oncelik: $0.oncelik) },
+            bekciTariyor: s.bekciTariyor,
+            sonBekciTarama: s.sonBekciTarama,
+            ayarlar: UzakAyarlar(gunlukSoruLimiti: ay.gunlukSoruLimiti, dusunmeAraligiDk: ay.dusunmeAraligiDk,
+                                 dusunmeModeli: ay.dusunmeModeli, sohbetModeli: ay.sohbetModeli,
+                                 sabahBrifingi: ay.sabahBrifingi, bekciAktif: ay.bekciAktif, mailAktif: ay.mailAktif),
+            beyinDurumu: s.beyinDurumu.rawValue,
+            beyinNotu: s.beyinNotu,
+            hookKurulu: s.hookKurulu,
+            erisimIzni: s.erisimIzni)
     }
 
     private func yayinla() {

@@ -50,56 +50,6 @@ struct Olay {
     var sure: TimeInterval? = nil   // odak segmentleri için saniye
 }
 
-/// Asistanın sana sunduğu soru ya da öneri kartı.
-struct Kart: Codable, Identifiable, Equatable {
-    enum Tur: String, Codable { case soru, oneri, gorev, bilgi }
-    enum Durum: String, Codable {
-        case bekliyor, cevaplandi, onaylandi, reddedildi
-        case kendiOnerisi = "kendi önerisiyle kapattı"
-        case yapildi = "kendisi yaptı"
-    }
-    var id = UUID()
-    var tur: Tur
-    var baslik: String
-    var aciklama: String = ""
-    var proje: String? = nil
-    /// Öneri onaylanırsa ilgili projede Claude Code'a verilecek istek
-    var claudeIstek: String? = nil
-    /// tur == .gorev için önerilen tarih/saat
-    var gorevTarih: String? = nil
-    var gorevSaat: String? = nil
-    var olusturma: Date = .now
-    var durum: Durum = .bekliyor
-    var cevap: String? = nil
-    /// Kart üzerine asistanla yapılan konuşma
-    var mesajlar: [SohbetMesaji]? = nil
-    /// Kart konuşmasının claude oturumu
-    var oturum: String? = nil
-    var redNedeni: String? = nil
-    /// Ertelendiyse bu ana kadar bekleyenlerde görünmez
-    var erteleBitis: Date? = nil
-
-    var ertelendi: Bool { (erteleBitis ?? .distantPast) > .now }
-
-    var konusmaVar: Bool { !(mesajlar ?? []).isEmpty }
-    var kullaniciMesajlari: [String] { (mesajlar ?? []).filter { $0.rol == .sen }.map(\.metin) }
-}
-
-struct Gorev: Codable, Identifiable, Equatable {
-    var id = UUID()
-    var baslik: String
-    /// "yyyy-MM-dd"; nil = her gün geçerli değil, sadece açık iş
-    var tarih: String? = nil
-    /// "HH:mm"; doluysa o saatte bildirim gelir
-    var saat: String? = nil
-    /// "gunluk" = her gün tekrar eder
-    var tekrar: String? = nil
-    var tamam: Bool = false
-    var tamamTarih: String? = nil
-    var kaynak: String = "sen"
-    var bildirildi: String? = nil   // son bildirim günü
-}
-
 /// "Yeni sohbet" denince arşive kaldırılan konuşma.
 struct ArsivSohbet: Codable, Identifiable, Equatable {
     var id = UUID()

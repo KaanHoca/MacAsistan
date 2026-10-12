@@ -16,10 +16,19 @@ final class Baglanti: ObservableObject {
 
     private var gorev: URLSessionWebSocketTask?
     private var apnsToken: String?
+    /// Cevabı beklenen istekler (istekId → devam)
+    private var bekleyenler: [String: CheckedContinuation<UzakYanit?, Never>] = [:]
     private var aktif = false
     private var deneme = 0
 
     private init() {
+        #if DEBUG
+        // Simülatörde QR taranamaz: test için eşleme ortam değişkeniyle verilebilir
+        if let j = ProcessInfo.processInfo.environment["MACASISTAN_ESLEME"],
+           let b = try? JSONDecoder().decode(EslemeBilgisi.self, from: Data(j.utf8)) {
+            Anahtarlik.yaz(b)
+        }
+        #endif
         esleme = Anahtarlik.oku()
         if esleme != nil { durum = .kopuk("Bağlanılmadı") }
     }
@@ -61,6 +70,7 @@ final class Baglanti: ObservableObject {
         aktif = false
         gorev?.cancel(with: .goingAway, reason: nil)
         gorev = nil
+        bekleyenleriBosalt()
         if esleme != nil { durum = .kopuk("Bağlantı kapalı") }
     }
 
@@ -78,6 +88,7 @@ final class Baglanti: ObservableObject {
                     self.dinle(g)
                 case .failure(let e):
                     self.gorev = nil
+                    self.bekleyenleriBosalt()
                     self.durum = .kopuk(Self.anlasilir(e))
                     self.yenidenDene()
                 }
@@ -97,17 +108,26 @@ final class Baglanti: ObservableObject {
 
     private func isle(_ d: Data) {
         guard let y = try? JSONDecoder().decode(UzakYanit.self, from: d) else { return }
-        switch y.tip {
-        case .durum:
-            if let v = y.durum { veri = v }
+        if y.tip == .durum, let v = y.durum {
+            veri = v
             durum = .bagli
             deneme = 0
-        case .hata:
+        }
+        // Beklenen bir isteğin cevabıysa ona ilet; değilse hata kullanıcıya gösterilir
+        if let id = y.istekId, let devam = bekleyenler.removeValue(forKey: id) {
+            devam.resume(returning: y)
+            return
+        }
+        if y.tip == .hata {
             uyari = y.mesaj
             if y.mesaj?.contains("Eşleme geçersiz") == true { aktif = false }
-        case .tamam:
-            break
         }
+    }
+
+    private func bekleyenleriBosalt() {
+        let liste = bekleyenler
+        bekleyenler = [:]
+        for d in liste.values { d.resume(returning: nil) }
     }
 
     private static func anlasilir(_ e: Error) -> String {
@@ -130,9 +150,44 @@ final class Baglanti: ObservableObject {
         g.send(.string(s)) { _ in }
     }
 
-    func sohbetGonder(_ metin: String) { gonder(UzakIstek(tip: .sohbetGonder, metin: metin)) }
-    func cevapla(soru: UUID, secimNo: String?) { gonder(UzakIstek(tip: .soruCevap, soruId: soru, secimNo: secimNo)) }
-    func aksiyonAl(mesaj: UUID, aksiyon: UUID) { gonder(UzakIstek(tip: .aksiyonAl, mesajId: mesaj, aksiyonId: aksiyon)) }
+    /// Cevabı beklenmeyen istek (hata gelirse uyarı olarak gösterilir)
+    func yap(_ i: UzakIstek) {
+        var i = i
+        i.istekId = nil
+        gonder(i)
+    }
+
+    /// Cevabı beklenen istek; bağlantı yoksa ya da 10 sn'de cevap gelmezse nil
+    func sor(_ i: UzakIstek) async -> UzakYanit? {
+        guard durum == .bagli else { return nil }
+        var i = i
+        let id = UUID().uuidString
+        i.istekId = id
+        return await withCheckedContinuation { devam in
+            bekleyenler[id] = devam
+            gonder(i)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                self?.bekleyenler.removeValue(forKey: id)?.resume(returning: nil)
+            }
+        }
+    }
+
+    /// Cevabı beklenen ve hata gelirse uyarı gösteren istek; başarılıysa yanıtı döndürür
+    @discardableResult
+    func calistir(_ i: UzakIstek) async -> UzakYanit? {
+        guard let y = await sor(i) else {
+            if durum == .bagli { uyari = "Mac cevap vermedi." }
+            return nil
+        }
+        if y.tip == .hata { uyari = y.mesaj; return nil }
+        return y
+    }
+
+    func sohbetGonder(_ metin: String) { yap(UzakIstek(tip: .sohbetGonder, metin: metin)) }
+    func cevapla(soru: UUID, secimNo: String?) { yap(UzakIstek(tip: .soruCevap, soruId: soru, secimNo: secimNo)) }
+    func aksiyonAl(mesaj: UUID, aksiyon: UUID, kart: UUID? = nil) {
+        yap(UzakIstek(tip: .aksiyonAl, mesajId: mesaj, aksiyonId: aksiyon, kartId: kart))
+    }
 
     func apnsTokenAyarla(_ t: String) {
         apnsToken = t
