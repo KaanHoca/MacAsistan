@@ -10,7 +10,7 @@ struct GorevlerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                TextField("Yeni iş ekle…", text: $yeni).textFieldStyle(.roundedBorder).onSubmit(ekle)
+                TextField("Yeni iş ekle…", text: $yeni, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...3).onSubmit(ekle)
                 MikrofonButonu(metin: $yeni)
                 Toggle("Saat", isOn: $saatVar).toggleStyle(.checkbox)
                 if saatVar {

@@ -74,8 +74,9 @@ struct PanelView: View {
             }
 
             HStack {
-                TextField("Asistana bir şey sor…", text: $hizliMesaj)
+                TextField("Asistana bir şey sor…", text: $hizliMesaj, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...5)
                     .onSubmit(gonder)
                 MikrofonButonu(metin: $hizliMesaj)
                 Button(action: gonder) { Image(systemName: "paperplane.fill") }
@@ -103,7 +104,7 @@ struct PanelView: View {
     }
 
     private func gonder() {
-        Dikte.shared.durdur()
+        Dikte.shared.iptal()
         let m = hizliMesaj
         hizliMesaj = ""
         state.gonder(m)

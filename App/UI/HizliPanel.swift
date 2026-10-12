@@ -47,11 +47,14 @@ enum HizliPanel {
             p.setFrameOrigin(NSPoint(x: e.midX - p.frame.width / 2, y: ustKenar - p.frame.height))
         }
         p.makeKeyAndOrderFront(nil)
-        NotificationCenter.default.post(name: .hizliPanelAcildi, object: nil, userInfo: ["dikte": dikte])
+        // İlk açılışta görünüm henüz bildirime abone olmamış olabilir; bir sonraki turda gönder
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            NotificationCenter.default.post(name: .hizliPanelAcildi, object: nil, userInfo: ["dikte": dikte])
+        }
     }
 
     static func gizle() {
-        Dikte.shared.durdur()
+        Dikte.shared.iptal()
         panel?.orderOut(nil)
     }
 }
@@ -63,7 +66,9 @@ extension Notification.Name {
 /// Kenarlıksız panelin klavye girdisi alabilmesi için
 final class KlavyePaneli: NSPanel {
     override var canBecomeKey: Bool { true }
-    override func cancelOperation(_ sender: Any?) { orderOut(nil) }   // Esc
+    override func cancelOperation(_ sender: Any?) {   // Esc
+        MainActor.assumeIsolated { HizliPanel.gizle() }
+    }
 }
 
 struct HizliView: View {
@@ -82,11 +87,13 @@ struct HizliView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: "sparkles").font(.title2).foregroundStyle(.tint)
-                TextField(dikte.aktifId != nil ? "Dinliyorum…" : "MacAsistan'a sor…", text: $metin)
+                // Uzun (ör. dikte edilmiş) metin yana kaymasın, aşağı doğru sarılsın
+                TextField(dikte.aktifId != nil ? "Dinliyorum…" : "MacAsistan'a sor…", text: $metin, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 22))
+                    .lineLimit(1...8)
                     .focused($odak)
                     .onSubmit(gonder)
                 MikrofonButonu(metin: $metin, tetik: dikteTetik)
@@ -146,18 +153,20 @@ struct HizliView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)))
         .onAppear { odak = true }
         .onReceive(NotificationCenter.default.publisher(for: .hizliPanelAcildi)) { n in
-            odak = true
+            // Her açılış temiz başlar: eski metin ve eski cevap yok (cevaplar Sohbet'te duruyor)
+            metin = ""
+            sorulanId = nil
+            // Pencere anahtar olduktan sonra odakla (ilk açılışta hemen atanan odak tutmuyor)
+            odak = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { odak = true }
             if n.userInfo?["dikte"] as? Bool == true { dikteTetik += 1 }
-            // Uzun süre önce sorulduysa eski cevabı gösterme
-            if let id = sorulanId, let m = state.sohbet.first(where: { $0.id == id }),
-               Date.now.timeIntervalSince(m.ts) > 600 { sorulanId = nil }
         }
     }
 
     private func gonder() {
         let m = metin.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !m.isEmpty, !state.sohbetBekliyor else { return }
-        Dikte.shared.durdur()
+        Dikte.shared.iptal()
         metin = ""
         state.gonder(m)
         sorulanId = state.sohbet.last(where: { $0.rol == .sen })?.id

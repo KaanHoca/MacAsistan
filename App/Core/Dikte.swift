@@ -17,15 +17,15 @@ final class Dikte: ObservableObject {
     private var gorev: SFSpeechRecognitionTask?
     private var sessizlik: Timer?
     private var oturum = 0
+    /// Tanınan metnin yazılacağı yer; iptalde nil olur ki geç gelen sonuç alana geri yazılmasın
+    private var hedef: ((String) -> Void)?
 
     func degistir(id: UUID, guncelle: @escaping (String) -> Void) {
         if aktifId == id { durdur() } else { Task { await baslat(id: id, guncelle: guncelle) } }
     }
 
     func baslat(id: UUID, guncelle: @escaping (String) -> Void) async {
-        durdur()
-        gorev?.cancel()
-        gorev = nil
+        iptal()
         hata = nil
 
         let yetki = await withCheckedContinuation { c in SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) } }
@@ -68,6 +68,7 @@ final class Dikte: ObservableObject {
 
         oturum += 1
         let buOturum = oturum
+        hedef = guncelle
         aktifId = id
         sessizlikSayaci(sure: 8)   // hiç konuşulmazsa 8 sn sonra kapan
 
@@ -75,18 +76,27 @@ final class Dikte: ObservableObject {
             let metin = sonuc?.bestTranscription.formattedString
             let bitti = sonuc?.isFinal ?? false
             Task { @MainActor in
-                guard let self else { return }
-                if let metin, !metin.isEmpty { guncelle(metin) }
-                // Eski bir oturumun geç gelen sonucu yeni oturumu kapatmasın
-                guard buOturum == self.oturum else { return }
+                // Eski ya da iptal edilmiş bir oturumun geç gelen sonucu hiçbir şeye dokunmasın
+                guard let self, buOturum == self.oturum, let hedef = self.hedef else { return }
+                if let metin, !metin.isEmpty { hedef(metin) }
                 if bitti || hataVar != nil {
                     self.durdur()
                     self.gorev = nil
+                    self.hedef = nil
                 } else if metin != nil {
                     self.sessizlikSayaci(sure: 2.5)
                 }
             }
         }
+    }
+
+    /// Dinlemeyi bitirir ve geç gelecek sonuçları yok sayar (gönderildi / panel kapandı).
+    func iptal() {
+        oturum += 1
+        hedef = nil
+        gorev?.cancel()
+        gorev = nil
+        durdur()
     }
 
     /// Dinlemeyi bitirir; son sonuç yine de alana yazılır.

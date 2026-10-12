@@ -485,7 +485,7 @@ struct KartView: View {
     }
 
     private func gonder() {
-        Dikte.shared.durdur()
+        Dikte.shared.iptal()
         let m = mesaj.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !m.isEmpty, !bekliyor else { return }
         mesaj = ""

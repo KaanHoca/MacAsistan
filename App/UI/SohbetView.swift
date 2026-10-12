@@ -76,7 +76,7 @@ struct SohbetView: View {
     }
 
     private func gonder() {
-        Dikte.shared.durdur()
+        Dikte.shared.iptal()
         let m = metin
         metin = ""
         state.gonder(m)
