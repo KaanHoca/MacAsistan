@@ -106,6 +106,7 @@ struct BenView: View {
                     }
                 } label: { Label("Seni nasıl görüyorum", systemImage: "brain") }
 
+                TelefonView()
                 AyarlarView()
             }
             .padding(20)

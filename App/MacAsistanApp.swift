@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Task { @MainActor in
             AppState.shared.baslat()
             TerminalYonetici.shared.geriYukle()
+            if Telefon.shared.eslendi { UzakSunucu.shared.baslat(); Telefon.shared.tailscaleYenile() }
             AppState.shared.cokmeBildir(CokmeBekcisi.kontrol())
             if !girisOgesi { AnaPencere.goster() }
         }

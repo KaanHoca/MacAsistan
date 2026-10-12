@@ -362,7 +362,7 @@ final class AppState: ObservableObject {
         icerik.title = ilk.tur == .soru ? "MacAsistan bir şey soruyor" : "MacAsistan'ın bir önerisi var"
         icerik.body = ilk.baslik + (kartlar.count > 1 ? " (+\(kartlar.count - 1))" : "")
         icerik.userInfo = ["sekme": Sekme.kartlar.rawValue]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: icerik, trigger: nil))
+        Bildirim.gonder(icerik)
     }
 
     private func gorevHatirlat() {
@@ -377,7 +377,7 @@ final class AppState: ObservableObject {
             icerik.body = g.baslik
             icerik.sound = .default
             icerik.userInfo = ["sekme": Sekme.gorevler.rawValue]
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: g.id.uuidString, content: icerik, trigger: nil))
+            Bildirim.gonder(icerik, id: g.id.uuidString)
             gorevler[i].bildirildi = Tarih.bugun
             degisti = true
         }
@@ -609,7 +609,7 @@ final class AppState: ObservableObject {
         icerik.title = baslik
         icerik.body = govde
         icerik.userInfo = ["sekme": sekme.rawValue]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: icerik, trigger: nil))
+        Bildirim.gonder(icerik)
     }
 
     private func bilgiKartiEkle(_ s: Brifing.Sonuc, proje: String?) {
@@ -915,7 +915,7 @@ final class AppState: ObservableObject {
         if s.izin, s.secenekler.first?.metin.lowercased().hasPrefix("yes") == true {
             icerik.categoryIdentifier = "terminal-izin"
         }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id.uuidString, content: icerik, trigger: nil))
+        Bildirim.gonder(icerik, id: s.id.uuidString)
     }
 
     /// Sohbetteki ya da bildirimdeki cevap. `secim` nil = reddet (Esc).
@@ -955,7 +955,7 @@ final class AppState: ObservableObject {
             icerik.title = baslik
             icerik.body = ozet.isEmpty ? String(o.istek.prefix(150)) : String(ozet.prefix(200))
             icerik.userInfo = ["terminal": o.id]
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: icerik, trigger: nil))
+            Bildirim.gonder(icerik)
         }
     }
 

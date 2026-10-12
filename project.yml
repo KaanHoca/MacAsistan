@@ -73,3 +73,34 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.recepkaancaglar.macasistan.widget
+  MacAsistanMobil:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - Mobil
+      - Shared/UzakModeller.swift
+    info:
+      path: Mobil/Info.plist
+      properties:
+        CFBundleDisplayName: MacAsistan
+        CFBundleShortVersionString: "0.1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSCameraUsageDescription: Mac'teki eşleme QR kodunu taramak için kamera kullanılır.
+        NSFaceIDUsageDescription: Mac'ine telefondan erişim olduğu için uygulama Face ID ile kilitlenir.
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+    entitlements:
+      path: Mobil/MacAsistanMobil.entitlements
+      properties:
+        aps-environment: development
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.recepkaancaglar.macasistan.mobil
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SUPPORTS_MACCATALYST: NO
