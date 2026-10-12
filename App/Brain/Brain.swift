@@ -120,7 +120,7 @@ enum Brain {
         \(Memory.oku(Paths.ben).isEmpty ? "(henüz yazmadı)" : Memory.son(Paths.ben, 4000))
 
         ## Şimdiye kadar öğrendiklerin
-        \(Memory.son(Paths.ogrenilenler, 5000))
+        \(Memory.son(Paths.ogrenilenler, 12000))
 
         ## Sorularına verdiği son cevaplar
         \(Memory.son(Paths.cevaplar, 3000))
@@ -157,6 +157,7 @@ enum Brain {
           Mail için: yalnız gerçek bir kişiden gelen ve cevap ya da işlem bekleyen mailler ("X'e dön: konu", "faturayı öde").
           Bültenleri, reklamları, otomatik bildirimleri (TestFlight, noreply, sosyal medya) yok say. Cevaplanmış mail için önerme.
           Aynı mail için daha önce kart açıldıysa tekrar önerme.
+        Onaylanan bir aksiyonun (Claude Code'da başlatılan işin) gerçekten yapıldığını, olaylarda kanıt (commit, dosya değişikliği, yanıt) görmeden varsayma.
         Yeni olay yoksa ya da anlamlı bir şey yoksa dizileri boş bırak.
         """
     }
@@ -190,6 +191,53 @@ enum Brain {
                                   gorevSaat: (g["saat"] as? String).flatMap { $0.isEmpty ? nil : $0 }))
         }
         return d
+    }
+
+    // MARK: - Hafıza toparlama
+
+    static let toparlamaSemasi = """
+    {"type":"object","properties":{
+      "profil":{"type":"string","description":"Toparlanmış yeni 'Öğrendiklerim' içeriği (Markdown, ## bölümler ve - maddeler)"},
+      "degisiklikler":{"type":"array","items":{"type":"string"},"description":"Neyi birleştirdin, neyi çıkardın, neyi ekledin — kısa maddeler"}
+    },"required":["profil","degisiklikler"]}
+    """
+
+    static func toparlamaIstemi() -> String {
+        let fm = FileManager.default
+        let gunlukler = ((try? fm.contentsOfDirectory(at: Paths.gunluk, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "md" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+            .prefix(7)
+            .map { "### \($0.deletingPathExtension().lastPathComponent)\n" + String(Memory.oku($0).suffix(1800)) }
+            .joined(separator: "\n\n")
+        return """
+        Bugün: \(Tarih.uzun.string(from: .now)). Kullanıcı hakkındaki hafızanı toparlama zamanı.
+
+        ## Şu anki "Öğrendiklerim" dosyası (bunu yeniden yazacaksın)
+        \(Memory.oku(Paths.ogrenilenler))
+
+        ## Kullanıcının kendi yazdığı tanıtım (ben.md — DEĞİŞTİRME, yalnız referans)
+        \(Memory.oku(Paths.ben).isEmpty ? "(boş)" : Memory.oku(Paths.ben))
+
+        ## Sorularına verdiği cevaplar ve kart kararları
+        \(Memory.son(Paths.cevaplar, 10000))
+
+        ## Son 7 günün günlükleri
+        \(gunlukler.isEmpty ? "(yok)" : gunlukler)
+
+        ---
+        "Öğrendiklerim" dosyasını düzenli bir profil olarak YENİDEN yaz:
+        - Bölümler: ## Kimlik ve hayat · ## Projeler ve öncelikler · ## Çalışma tarzı ve ritim · ## Asistandan beklentileri ·
+          ## Hatırlatılacaklar / açık konular · ## Diğer (boş bölümü yazma).
+        - Hâlâ geçerli hiçbir bilgiyi kaybetme. Tekrarları tek maddede birleştir; çelişkide daha yeni olanı tut.
+        - Cevaplardan ve günlüklerden çıkan kalıcı kalıpları ekle (ör. sık reddettiği öneri türleri, çalıştığı saatler).
+        - Yalnız kanıtla eskidiği belli olanı çıkar (ör. tamamlanmış bir hatırlatma). Emin değilsen tut.
+        - "Onaylandı" ya da "Claude Code'da başlatıldı" bir işin YAPILDIĞI anlamına gelmez; günlük/olaylarda kanıt yoksa
+          "başlatıldı, sonucu doğrulanmadı" diye yaz. Asla kanıtsız "yapıldı/pushlandı" deme.
+        - Maddeler kısa ve somut; önemliyse sonuna kısa tarih koy "(Eki 2026)". Toplam en fazla ~8000 karakter.
+        - ben.md'deki bilgiyi aynen kopyalama; gerekirse "ben.md'ye bakınız" deme, sadece eksik kalanı yaz.
+        degisiklikler: kullanıcıya göstereceğin kısa bir değişiklik listesi.
+        """
     }
 
     // MARK: - Sohbet

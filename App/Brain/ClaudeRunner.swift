@@ -19,6 +19,9 @@ enum ClaudeRunner {
         }
     }
 
+    /// Her çağrının sonucu (başarılı mı, hata metni) — beyin sağlık kontrolü için
+    nonisolated(unsafe) static var izleyici: ((Bool, String?) -> Void)?
+
     static var yol: String? {
         let home = Paths.home.path
         return ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
@@ -37,7 +40,10 @@ enum ClaudeRunner {
                          oturum: OturumModu = .yok,
                          ekDizinler: [URL] = [],
                          zamanAsimi: TimeInterval = 300) async throws -> Sonuc {
-        guard let claude = yol else { throw Hata.bulunamadi }
+        guard let claude = yol else {
+            izleyici?(false, Hata.bulunamadi.localizedDescription)
+            throw Hata.bulunamadi
+        }
         var args = ["-p", "--output-format", "json", "--model", model,
                     "--strict-mcp-config", "--setting-sources", "",
                     "--tools", araclar.joined(separator: ",")]
@@ -70,6 +76,7 @@ enum ClaudeRunner {
                 do {
                     try p.run()
                 } catch {
+                    izleyici?(false, error.localizedDescription)
                     cont.resume(throwing: error); return
                 }
                 girdi.fileHandleForWriting.write(istek.data(using: .utf8)!)
@@ -85,12 +92,15 @@ enum ClaudeRunner {
 
                 guard let j = try? JSONSerialization.jsonObject(with: veri) as? [String: Any] else {
                     let msg = String(data: hataVeri.isEmpty ? veri : hataVeri, encoding: .utf8) ?? "?"
+                    izleyici?(false, String(msg.prefix(200)))
                     cont.resume(throwing: Hata.basarisiz(String(msg.prefix(400)))); return
                 }
                 if j["is_error"] as? Bool == true {
+                    izleyici?(false, String((j["result"] as? String ?? "\(j["subtype"] ?? "")").prefix(200)))
                     cont.resume(throwing: Hata.basarisiz(String((j["result"] as? String ?? "\(j["subtype"] ?? "")").prefix(400))))
                     return
                 }
+                izleyici?(true, nil)
                 cont.resume(returning: Sonuc(metin: j["result"] as? String ?? "",
                                              yapisal: j["structured_output"] as? [String: Any],
                                              oturum: j["session_id"] as? String))

@@ -6,6 +6,7 @@ struct BenView: View {
     @State private var metin = ""
     @State private var kaydedildi = false
     @State private var ogrenilen = ""
+    @State private var rapor = ""
 
     static let sablon = """
     # Ben
@@ -67,8 +68,33 @@ struct BenView: View {
                             .font(.callout).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 220)
-                    Button("Düzenle") { NSWorkspace.shared.open(Paths.ogrenilenler) }.controlSize(.small)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    HStack {
+                        if state.toparlaniyor {
+                            ProgressView().controlSize(.small)
+                            Text("Hafızamı toparlıyorum…").font(.caption).foregroundStyle(.secondary)
+                        } else if let t = state.sonToparlama {
+                            Text("Son toparlama: \(Tarih.uzun.string(from: t))").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Hafıza her gün akşam kendiliğinden toparlanır.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Şimdi toparla") {
+                            Task {
+                                await state.hafizayiToparla()
+                                ogrenilen = Memory.oku(Paths.ogrenilenler)
+                                rapor = Memory.oku(Paths.toparlamaRaporu)
+                            }
+                        }
+                        .controlSize(.small).disabled(state.toparlaniyor)
+                        Button("Düzenle") { NSWorkspace.shared.open(Paths.ogrenilenler) }.controlSize(.small)
+                    }
+                    if !rapor.isEmpty {
+                        DisclosureGroup("Son toparlamada neler değişti") {
+                            Text(LocalizedStringKey(rapor)).font(.caption).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .font(.caption)
+                    }
                 } label: { Label("Seni nasıl görüyorum", systemImage: "brain") }
 
                 AyarlarView()
@@ -79,6 +105,7 @@ struct BenView: View {
             let m = Memory.oku(Paths.ben)
             metin = m.isEmpty ? Self.sablon : m
             ogrenilen = Memory.oku(Paths.ogrenilenler)
+            rapor = Memory.oku(Paths.toparlamaRaporu)
         }
     }
 }
@@ -106,6 +133,16 @@ struct AyarlarView: View {
                 }
                 LabeledContent("Claude Code hook'ları") {
                     Text(state.hookKurulu ? "Kurulu" : "Kurulu değil").foregroundStyle(state.hookKurulu ? .green : .red)
+                }
+                LabeledContent("Beyin (claude -p)") {
+                    HStack {
+                        Circle().fill(state.beyinDurumu == .iyi ? Color.green
+                                      : state.beyinDurumu == .hata ? .red : state.beyinDurumu == .uyari ? .orange : .gray)
+                            .frame(width: 8, height: 8)
+                        Text(state.beyinNotu ?? (state.sonBasariliBeyin.map { "Çalışıyor · son yanıt \(Tarih.saat.string(from: $0))" } ?? "Henüz denenmedi"))
+                            .foregroundStyle(.secondary).lineLimit(2)
+                        Button("Test et") { Task { await state.beyniTestEt() } }.controlSize(.small)
+                    }
                 }
                 LabeledContent("Hızlı soru kısayolu") {
                     if state.kisayolKayitli { Text("⌥ Space").font(.body.monospaced()) }

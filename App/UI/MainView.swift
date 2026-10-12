@@ -152,13 +152,34 @@ struct KartlarView: View {
                 }
                 ForEach(state.bekleyenKartlar.reversed()) { k in KartView(kart: k) }
 
+                if !state.ertelenenKartlar.isEmpty {
+                    DisclosureGroup("Ertelenenler (\(state.ertelenenKartlar.count))") {
+                        ForEach(state.ertelenenKartlar) { k in
+                            HStack {
+                                Image(systemName: "clock").foregroundStyle(.secondary)
+                                VStack(alignment: .leading) {
+                                    Text(k.baslik)
+                                    if let b = k.erteleBitis {
+                                        Text("\(b.formatted(.dateTime.weekday(.wide).hour().minute().locale(Locale(identifier: "tr_TR")))) geri gelecek")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Button("Şimdi göster") { state.ertelemeyiKaldir(k) }.controlSize(.small)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
                 let gecmis = state.kartlar.filter { $0.durum != .bekliyor }
                 if !gecmis.isEmpty {
                     DisclosureGroup("Geçmiş (\(gecmis.count))", isExpanded: $gecmisiGoster) {
                         ForEach(gecmis.suffix(50).reversed()) { k in
                             HStack(alignment: .top) {
                                 Image(systemName: k.durum == .reddedildi ? "xmark.circle"
-                                      : k.durum == .kendiOnerisi ? "person.crop.circle.badge.checkmark" : "checkmark.circle")
+                                      : k.durum == .kendiOnerisi ? "person.crop.circle.badge.checkmark"
+                                      : k.durum == .yapildi ? "checkmark.seal" : "checkmark.circle")
                                     .foregroundStyle(k.durum == .reddedildi ? Color.secondary
                                                      : k.durum == .kendiOnerisi ? Color.teal : Color.green)
                                 VStack(alignment: .leading) {
@@ -378,6 +399,25 @@ struct KartView: View {
         }
     }
 
+    private var erteleMenusu: some View {
+        Menu {
+            Button("1 saat") { state.ertele(kart, sure: 3600) }
+            Button("Yarın sabah") { state.ertele(kart, sure: nil) }
+            Button("3 gün") { state.ertele(kart, sure: 3 * 86400) }
+            Button("1 hafta") { state.ertele(kart, sure: 7 * 86400) }
+        } label: { Label("Ertele", systemImage: "clock.arrow.circlepath") }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(bekliyor)
+    }
+
+    private var yaptimButonu: some View {
+        Button { state.yaptim(kart) } label: { Label("Yaptım", systemImage: "checkmark.seal") }
+            .tint(.green)
+            .disabled(bekliyor)
+            .help("Bunu kendin hallettin; kart kapanır ve asistan not alır")
+    }
+
     @ViewBuilder private var butonlar: some View {
         HStack {
             switch kart.tur {
@@ -387,9 +427,11 @@ struct KartView: View {
                     .disabled(kart.kullaniciMesajlari.isEmpty || bekliyor)
                     .help("Yazdıkların cevap olarak hafızaya kaydedilir")
                 Button("Geç") { state.reddet(kart) }
+                erteleMenusu
             case .bilgi:
                 Button("Tamam") { state.onayla(kart) }.buttonStyle(.borderedProminent)
                 aksiyonAlButonu
+                erteleMenusu
                 if !kart.konusmaVar && !konusmaAcik {
                     Button { konusmaAcik = true } label: { Label("Konuş", systemImage: "bubble.left.and.bubble.right") }
                 }
@@ -400,6 +442,8 @@ struct KartView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(bekliyor || duzenleniyor)
                 if kart.tur == .oneri && kart.claudeIstek == nil { aksiyonAlButonu }
+                yaptimButonu
+                erteleMenusu
                 Button {
                     kendiOneriAcik = true
                 } label: { Label("Önerimle kapat", systemImage: "person.fill.checkmark") }

@@ -60,7 +60,7 @@ enum Brifing {
         \(devlogBolumu(proje) ?? "(yok)")
 
         ## Kullanıcı hakkında bildiklerin
-        \(Memory.son(Paths.ogrenilenler, 1500))
+        \(Memory.son(Paths.ogrenilenler, 4000))
 
         ---
         Kısa ve somut yaz, kullanıcıya hitap et ("…üzerinde çalışıyordun"). Şunları kapsa (varsa):

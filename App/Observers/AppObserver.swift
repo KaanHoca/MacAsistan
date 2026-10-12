@@ -14,6 +14,8 @@ final class AppObserver {
 
     var onOlay: ((Olay) -> Void)?
     var onDegisim: ((Durum) -> Void)?
+    /// false iken (duraklatıldı) hiçbir şey okunmaz ve kaydedilmez
+    var aktif: () -> Bool = { true }
     private(set) var simdi: Durum?
     private var timer: Timer?
     private let katalog: ProjectCatalog
@@ -59,6 +61,10 @@ final class AppObserver {
     }
 
     private func yokla() {
+        guard aktif() else {
+            if simdi != nil { segmentiKapat() }
+            return
+        }
         guard let app = NSWorkspace.shared.frontmostApplication else { return }
         let bundle = app.bundleIdentifier ?? "?"
         // Asistanın kendi panelleri öne gelince son durumu koru (kendini izlemesin)

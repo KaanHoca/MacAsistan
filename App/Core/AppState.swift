@@ -46,6 +46,12 @@ final class AppState: ObservableObject {
     @Published private(set) var sonBekciTarama: Date?
     @Published private(set) var brifingHazirlaniyor = false
     @Published private(set) var kisayolKayitli = false
+    @Published private(set) var duraklatBitis: Date?
+    @Published private(set) var beyinDurumu: WidgetSnapshot.BeyinDurumu = .bilinmiyor
+    @Published private(set) var beyinNotu: String?
+    @Published private(set) var sonBasariliBeyin: Date?
+    @Published private(set) var toparlaniyor = false
+    @Published private(set) var sonToparlama: Date?
 
     private let store: EventStore
     private let katalog = ProjectCatalog()
@@ -60,11 +66,17 @@ final class AppState: ObservableObject {
     private var sonSnapshot: WidgetSnapshot?
     private var sohbetOturum: String?
     private var donusBekleyen: Set<String> = []
+    private var ardisikBeyinHatasi = 0
+    private var beyinYoklaniyor = false
+    private var bekleyenWidgetYenileme: DispatchWorkItem?
+    private let baslangic = Date.now
     /// Geçmişten devam ettirilen sohbetin arşiv kimliği (tekrar kapanınca aynı kaydın üzerine yazılır)
     private var sohbetArsivId: UUID?
     private let ud = UserDefaults.standard
 
-    var bekleyenKartlar: [Kart] { kartlar.filter { $0.durum == .bekliyor } }
+    var bekleyenKartlar: [Kart] { kartlar.filter { $0.durum == .bekliyor && !$0.ertelendi } }
+    var ertelenenKartlar: [Kart] { kartlar.filter { $0.durum == .bekliyor && $0.ertelendi } }
+    var duraklatildi: Bool { (duraklatBitis ?? .distantPast) > .now }
     var acikGorevler: [Gorev] { gorevler.filter { !$0.tamamBugun } }
 
     private init() {
@@ -89,6 +101,12 @@ final class AppState: ObservableObject {
         // Önceki açılışta özetlenemeden kalanları özetle
         for a in arsiv where a.ozet == nil { ozetle(a) }
         sonDusunme = ud.object(forKey: "sonDusunme") as? Date
+        duraklatBitis = (ud.object(forKey: "duraklatBitis") as? Date).flatMap { $0 > .now ? $0 : nil }
+        sonBasariliBeyin = ud.object(forKey: "sonBasariliBeyin") as? Date
+        sonToparlama = ud.object(forKey: "sonToparlama") as? Date
+        ClaudeRunner.izleyici = { basarili, hata in
+            Task { @MainActor in AppState.shared.beyinSonucu(basarili: basarili, hata: hata) }
+        }
         durumNotu = ud.string(forKey: "durumNotu")
         erisimIzni = AppObserver.erisimIzniVarMi(sor: false)
         hookKontrol()
@@ -127,7 +145,10 @@ final class AppState: ObservableObject {
         }
         mailObs.aktif = { [weak self] in
             // Zamanlayıcıdan ana thread'de çağrılır
-            MainActor.assumeIsolated { self?.ayarlar.mailAktif ?? false }
+            MainActor.assumeIsolated { (self?.ayarlar.mailAktif ?? false) && !(self?.duraklatildi ?? true) }
+        }
+        appObs.aktif = { [weak self] in
+            MainActor.assumeIsolated { !(self?.duraklatildi ?? false) }
         }
         appObs.baslat()
         projObs.baslat()
@@ -142,14 +163,24 @@ final class AppState: ObservableObject {
 
         timerlar = [
             Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.dusunmeKontrol() }
+                Task { @MainActor in
+                    self?.dusunmeKontrol()
+                    self?.toparlamaKontrol()
+                }
             },
             Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 Task { @MainActor in
-                    self?.gorevHatirlat()
-                    self?.erisimIzni = AppObserver.erisimIzniVarMi(sor: false)
-                    self?.snapshotGuncelle()
+                    guard let self else { return }
+                    if let b = self.duraklatBitis, b <= .now { self.devamEt() }
+                    self.gorevHatirlat()
+                    self.erisimIzni = AppObserver.erisimIzniVarMi(sor: false)
+                    self.beyinYoklamaKontrol()
+                    self.snapshotGuncelle()
                 }
+            },
+            // Widget butonlarından gelen komutlar
+            Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.widgetKomutlariniIsle() }
             },
         ]
         timerlar.append(Timer.scheduledTimer(withTimeInterval: 3 * 3600, repeats: true) { [weak self] _ in
@@ -191,11 +222,13 @@ final class AppState: ObservableObject {
     // MARK: - Olaylar
 
     private func kaydet(_ o: Olay) {
+        if duraklatildi, [.uygulama, .proje, .claude, .mail].contains(o.kaynak) { return }
         store.ekle(o)
         if o.tur != "baslatildi" { yeniOlay += 1 }
     }
 
     var simdiMetni: String {
+        if duraklatildi { return "Duraklatıldı" }
         guard let s = simdi else { return "Henüz gözlem yok" }
         if s.bosta { return "Boşta" }
         if let p = s.proje { return "\(s.uygulama) · \(p)" }
@@ -213,7 +246,7 @@ final class AppState: ObservableObject {
         bugunProjeler = store.bugunProjeSureleri()
         var s = WidgetSnapshot()
         s.simdi = simdiMetni
-        s.simdiDakika = simdi.map { Int(Date.now.timeIntervalSince($0.basladi) / 60) } ?? 0
+        s.simdiBaslangic = duraklatildi || simdi?.bosta == true ? nil : simdi?.basladi
         let calisan = claudeOturumlari.filter(\.calisiyor)
         s.claudeOturum = calisan.count
         if let o = claudeOturumlari.first, let istek = o.sonIstek {
@@ -222,23 +255,38 @@ final class AppState: ObservableObject {
         }
         s.asistanNotu = durumNotu
         s.bekleyen = bekleyenKartlar.count
-        s.gorevler = acikGorevler.prefix(5).map(\.baslik)
+        if let k = bekleyenKartlar.last {
+            s.ustKart = .init(id: k.id.uuidString, tur: k.tur.rawValue, baslik: k.baslik, proje: k.proje)
+        }
+        s.gorevler = acikGorevler
+            .sorted { ($0.saat ?? "99") < ($1.saat ?? "99") }
+            .prefix(8)
+            .map { .init(id: $0.id.uuidString, baslik: $0.baslik, saat: $0.saat) }
+        s.duraklatildi = duraklatildi ? duraklatBitis : nil
+        s.beyin = beyinDurumu
+        s.beyinNotu = beyinNotu
+        s.bekciAcil = bekciBulgulari.filter { $0.oncelik == 0 }.count
         s.bugunProjeler = bugunProjeler.prefix(5).map { .init(ad: $0.0, dakika: $0.1) }
 
         var karsilastir = s; karsilastir.guncellendi = sonSnapshot?.guncellendi ?? s.guncellendi
         guard zorla || karsilastir != sonSnapshot else { return }
         sonSnapshot = s
         SharedStore.save(s)
-        if zorla || Date.now.timeIntervalSince(sonWidgetYenileme) > 20 {
-            sonWidgetYenileme = .now
+        // Sık yenilemeyi sınırla ama son değişikliği kaçırma
+        bekleyenWidgetYenileme?.cancel()
+        let gecen = Date.now.timeIntervalSince(sonWidgetYenileme)
+        let yenile = DispatchWorkItem { [weak self] in
+            self?.sonWidgetYenileme = .now
             WidgetCenter.shared.reloadTimelines(ofKind: SharedStore.widgetKind)
         }
+        bekleyenWidgetYenileme = yenile
+        DispatchQueue.main.asyncAfter(deadline: .now() + (zorla || gecen > 20 ? 0 : 20 - gecen), execute: yenile)
     }
 
     // MARK: - Düşünme
 
     private func dusunmeKontrol() {
-        guard !dusunuyor else { return }
+        guard !dusunuyor, !duraklatildi else { return }
         let gecen = Date.now.timeIntervalSince(sonDusunme ?? .distantPast)
         guard gecen >= Double(ayarlar.dusunmeAraligiDk * 60), yeniOlay >= 3 else { return }
         Task { await dusun() }
@@ -337,7 +385,8 @@ final class AppState: ObservableObject {
         guard let i = kartlar.firstIndex(where: { $0.id == kart.id }) else { return }
         let kart = kartlar[i]   // düzenlenmiş/güncellenmiş son hâl
         kartlar[i].durum = .onaylandi
-        konusmayiHafizayaYaz(kart, sonuc: "onaylandı")
+        konusmayiHafizayaYaz(kart, sonuc: kart.claudeIstek != nil && kart.tur == .oneri
+                             ? "onaylandı — Claude Code'da başlatıldı, sonucu doğrulanmadı" : "onaylandı")
         switch kart.tur {
         case .gorev:
             gorevEkle(Gorev(baslik: kart.baslik, tarih: kart.gorevTarih, saat: kart.gorevSaat, kaynak: "asistan"))
@@ -481,13 +530,24 @@ final class AppState: ObservableObject {
     // MARK: - Proje bekçisi
 
     func bekciTara() async {
-        guard ayarlar.bekciAktif, !bekciTariyor else { return }
+        guard ayarlar.bekciAktif, !bekciTariyor, !duraklatildi else { return }
         bekciTariyor = true
         defer { bekciTariyor = false }
         let aktifler = store.aktifProjeler(gun: 7)
         let bulgular = await Task.detached(priority: .utility) { GitBekci.tara(aktifler: aktifler) }.value
         bekciBulgulari = bulgular
         sonBekciTarama = .now
+
+        // Sorunu giderilmiş bekçi kartlarını kendiliğinden kapat
+        let simdikiImzalar = Set(bulgular.compactMap { Self.bekciImzasi($0.baslik) })
+        var kapanan = 0
+        for i in kartlar.indices where kartlar[i].durum == .bekliyor {
+            guard let imza = Self.bekciImzasi(kartlar[i].baslik), !simdikiImzalar.contains(imza) else { continue }
+            kartlar[i].durum = .yapildi
+            kartlar[i].cevap = "Sorun giderildi (bekçi doğruladı)"
+            kapanan += 1
+        }
+        if kapanan > 0 { kartlariKaydet(); snapshotGuncelle() }
 
         // Daha önce kartı açılmamış yeni bulgular için kart
         var gorulen = Set(JSONDosya.oku(Paths.bekci, [String].self) ?? [])
@@ -507,6 +567,20 @@ final class AppState: ObservableObject {
             bekleyenBildirim.append(contentsOf: yeniKartlar)
         }
         snapshotGuncelle()
+    }
+
+    /// Bekçi kart başlığından "proje|tür" imzası (sayılar değişse de aynı kalır)
+    static func bekciImzasi(_ baslik: String) -> String? {
+        guard let iki = baslik.range(of: ": ") else { return nil }
+        let proje = String(baslik[..<iki.lowerBound])
+        let geri = baslik[iki.upperBound...]
+        let turler: [(String, String)] = [
+            ("git deposu yok", "gitYok"), ("uzak depo yok", "uzakYok"), ("push edilmemiş", "pushsuz"),
+            ("commit edilmemiş", "commitsiz"), ("gizli anahtar/ortam dosyası git'te", "sirIzleniyor"),
+            ("gizli dosya .gitignore'da değil", "sirKorumasiz"),
+        ]
+        guard let t = turler.first(where: { geri.hasSuffix($0.0) || geri == $0.0 }) else { return nil }
+        return "\(proje)|\(t.1)"
     }
 
     // MARK: - Brifingler
@@ -536,7 +610,7 @@ final class AppState: ObservableObject {
 
     /// Kullanıcı bir projeye uzun aradan sonra döndüyse "nerede kalmıştın" notu hazırlar.
     func projeDonusKontrol(_ proje: String, zorla: Bool = false) {
-        guard !donusBekleyen.contains(proje) else { return }
+        guard !donusBekleyen.contains(proje), zorla || !duraklatildi else { return }
         var verilenler = ud.dictionary(forKey: "donusBrifingleri") as? [String: Double] ?? [:]
         if !zorla {
             if let son = verilenler[proje], Date.now.timeIntervalSince1970 - son < 12 * 3600 { return }
@@ -570,7 +644,7 @@ final class AppState: ObservableObject {
 
     /// Günün ilk etkinliğinde (05:00 sonrası) günaydın brifingi
     private func sabahKontrol() {
-        guard ayarlar.sabahBrifingi, !brifingHazirlaniyor,
+        guard ayarlar.sabahBrifingi, !brifingHazirlaniyor, !duraklatildi,
               Calendar.current.component(.hour, from: .now) >= 5,
               ud.string(forKey: "gunBrifingi") != Tarih.bugun else { return }
         Task { await gunBrifingi() }
@@ -605,6 +679,178 @@ final class AppState: ObservableObject {
         } catch {
             ud.removeObject(forKey: "gunBrifingi")   // sonra tekrar denesin
             sonHata = "Brifing: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Duraklatma
+
+    /// `dakika` nil ise yarın sabah 08:00'e kadar
+    func duraklat(dakika: Int?) {
+        let bitis: Date
+        if let dakika {
+            bitis = .now.addingTimeInterval(Double(dakika) * 60)
+        } else {
+            let yarin = Calendar.current.date(byAdding: .day, value: 1, to: .now)!
+            bitis = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: yarin)!
+        }
+        duraklatBitis = bitis
+        ud.set(bitis, forKey: "duraklatBitis")
+        store.ekle(Olay(kaynak: .sistem, tur: "duraklatildi", baslik: "Gözlem \(Tarih.saat.string(from: bitis)) saatine kadar duraklatıldı"))
+        simdi = nil
+        snapshotGuncelle(zorla: true)
+    }
+
+    func devamEt() {
+        duraklatBitis = nil
+        ud.removeObject(forKey: "duraklatBitis")
+        store.ekle(Olay(kaynak: .sistem, tur: "devam", baslik: "Gözlem sürüyor"))
+        snapshotGuncelle(zorla: true)
+    }
+
+    // MARK: - Ertele / Yaptım
+
+    /// `sure` nil ise yarın sabah 09:00'a ertelenir
+    func ertele(_ kart: Kart, sure: TimeInterval?) {
+        guard let i = kartlar.firstIndex(where: { $0.id == kart.id }) else { return }
+        if let sure {
+            kartlar[i].erteleBitis = .now.addingTimeInterval(sure)
+        } else {
+            let yarin = Calendar.current.date(byAdding: .day, value: 1, to: .now)!
+            kartlar[i].erteleBitis = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: yarin)
+        }
+        kaydet(Olay(kaynak: .asistan, tur: "ertele", baslik: kart.baslik))
+        kartlariKaydet()
+        snapshotGuncelle(zorla: true)
+    }
+
+    func ertelemeyiKaldir(_ kart: Kart) {
+        guard let i = kartlar.firstIndex(where: { $0.id == kart.id }) else { return }
+        kartlar[i].erteleBitis = nil
+        kartlariKaydet()
+        snapshotGuncelle(zorla: true)
+    }
+
+    /// Kullanıcı kartın konusunu kendisi halletti
+    func yaptim(_ kart: Kart) {
+        guard let i = kartlar.firstIndex(where: { $0.id == kart.id }) else { return }
+        kartlar[i].durum = .yapildi
+        konusmayiHafizayaYaz(kartlar[i], sonuc: "kendisi yaptı")
+        kaydet(Olay(kaynak: .asistan, tur: "yaptim", proje: kart.proje, baslik: kart.baslik))
+        kartlariKaydet()
+        snapshotGuncelle(zorla: true)
+    }
+
+    // MARK: - Widget komutları
+
+    private func widgetKomutlariniIsle() {
+        let komutlar = SharedStore.komutlariAl()
+        guard !komutlar.isEmpty else { return }
+        for k in komutlar {
+            switch k.tur {
+            case .gorevDegistir:
+                if let g = gorevler.first(where: { $0.id.uuidString == k.id }) { gorevDegistir(g) }
+            case .kartYaptim:
+                if let kart = kartlar.first(where: { $0.id.uuidString == k.id }) { yaptim(kart) }
+            case .kartErtele:
+                if let kart = kartlar.first(where: { $0.id.uuidString == k.id }) { ertele(kart, sure: nil) }
+            case .duraklat:
+                duraklat(dakika: k.dakika)
+            case .devam:
+                devamEt()
+            }
+        }
+        snapshotGuncelle(zorla: true)
+    }
+
+    // MARK: - Beyin sağlığı
+
+    fileprivate func beyinSonucu(basarili: Bool, hata: String?) {
+        let onceki = beyinDurumu
+        if basarili {
+            ardisikBeyinHatasi = 0
+            beyinDurumu = .iyi
+            beyinNotu = nil
+            sonBasariliBeyin = .now
+            ud.set(sonBasariliBeyin, forKey: "sonBasariliBeyin")
+        } else {
+            ardisikBeyinHatasi += 1
+            beyinDurumu = ardisikBeyinHatasi >= 2 ? .hata : .uyari
+            beyinNotu = "Beyin: " + String((hata ?? "bilinmeyen hata").prefix(60))
+            if beyinDurumu == .hata && onceki != .hata {
+                bildir(baslik: "MacAsistan'ın beyni çalışmıyor",
+                       govde: "claude -p çağrıları başarısız oluyor: \(hata ?? "?"). Ayarlar'dan test edebilirsin.",
+                       sekme: .ben)
+            }
+        }
+        if onceki != beyinDurumu { snapshotGuncelle(zorla: true) }
+    }
+
+    /// Uzun süredir başarılı çağrı yoksa küçük bir yoklama yapar
+    private func beyinYoklamaKontrol() {
+        guard !beyinYoklaniyor, Date.now.timeIntervalSince(baslangic) > 120 else { return }
+        let son = sonBasariliBeyin ?? .distantPast
+        guard Date.now.timeIntervalSince(son) > 6 * 3600 || beyinDurumu == .bilinmiyor else { return }
+        Task { await beyniTestEt() }
+    }
+
+    func beyniTestEt() async {
+        guard !beyinYoklaniyor else { return }
+        beyinYoklaniyor = true
+        defer { beyinYoklaniyor = false }
+        _ = try? await ClaudeRunner.calistir(istek: "Yalnızca 'tamam' yaz.", model: "haiku", zamanAsimi: 90)
+    }
+
+    // MARK: - Hafıza toparlama (günlük)
+
+    private func toparlamaKontrol() {
+        guard !toparlaniyor, !duraklatildi else { return }
+        if let s = sonToparlama, Calendar.current.isDateInToday(s) { return }
+        let saat = Calendar.current.component(.hour, from: .now)
+        // Akşam ya da kullanıcı bilgisayardan uzaklaştığında (gündüz 10'dan sonra)
+        guard saat >= 19 || (saat >= 10 && simdi?.bosta == true) else { return }
+        guard Memory.oku(Paths.ogrenilenler).count > 400 else { return }
+        // Başarısız denemeden sonra 2 saat bekle
+        if let d = ud.object(forKey: "sonToparlamaDenemesi") as? Date, Date.now.timeIntervalSince(d) < 2 * 3600 { return }
+        ud.set(Date.now, forKey: "sonToparlamaDenemesi")
+        Task { await hafizayiToparla() }
+    }
+
+    func hafizayiToparla() async {
+        guard !toparlaniyor else { return }
+        toparlaniyor = true
+        defer { toparlaniyor = false }
+        let eski = Memory.oku(Paths.ogrenilenler)
+        do {
+            let s = try await ClaudeRunner.calistir(istek: Brain.toparlamaIstemi(), sistem: Brain.kisilik,
+                                                     model: ayarlar.sohbetModeli, sema: Brain.toparlamaSemasi, zamanAsimi: 300)
+            guard let j = s.yapisal, let profil = (j["profil"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !profil.isEmpty else { throw ClaudeRunner.Hata.basarisiz("toparlama çıktısı boş") }
+            // Güvenlik: yeni profil eskisinin çok küçük bir kısmıysa bilgi kaybı olabilir, yazma
+            if eski.count > 1500 && profil.count < eski.count / 4 {
+                throw ClaudeRunner.Hata.basarisiz("yeni profil çok kısa (\(profil.count) / \(eski.count) karakter), uygulanmadı")
+            }
+            let yedek = Paths.hafizaYedek.appendingPathComponent("ogrenilenler-\(Tarih.bugun)-\(Tarih.saat.string(from: .now).replacingOccurrences(of: ":", with: "")).md")
+            Memory.yaz(yedek, eski)
+            Memory.yaz(Paths.ogrenilenler, """
+            # Öğrendiklerim
+            Asistanın gözlemlerden ve sohbetlerden çıkardığı profil. Her gün toparlanır; istediğin satırı silebilir ya da düzeltebilirsin.
+            Son toparlama: \(Tarih.uzun.string(from: .now))
+
+            \(profil)
+
+            """)
+            let degisiklikler = j["degisiklikler"] as? [String] ?? []
+            Memory.yaz(Paths.toparlamaRaporu, """
+            # Son hafıza toparlama — \(Tarih.uzun.string(from: .now))
+            \(eski.count) → \(profil.count) karakter · yedek: hafiza/yedek/\(yedek.lastPathComponent)
+
+            \(degisiklikler.map { "- \($0)" }.joined(separator: "\n"))
+            """)
+            sonToparlama = .now
+            ud.set(sonToparlama, forKey: "sonToparlama")
+            store.ekle(Olay(kaynak: .asistan, tur: "toparlama", baslik: "\(degisiklikler.count) değişiklik"))
+        } catch {
+            sonHata = "Hafıza toparlama: \(error.localizedDescription)"
         }
     }
 
@@ -646,7 +892,7 @@ final class AppState: ObservableObject {
         guard !temiz.isEmpty, let i = kartlar.firstIndex(where: { $0.id == kart.id }) else { return }
         kartlar[i].claudeIstek = temiz
         kartlar[i].durum = .onaylandi
-        konusmayiHafizayaYaz(kartlar[i], sonuc: "aksiyon alındı")
+        konusmayiHafizayaYaz(kartlar[i], sonuc: "aksiyon Claude Code'da başlatıldı, sonucu doğrulanmadı")
         Aksiyon.claudeBaslat(proje: kart.proje, istek: temiz)
         kaydet(Olay(kaynak: .asistan, tur: "aksiyon", proje: kart.proje, baslik: kart.baslik, detay: temiz))
         kartlariKaydet()

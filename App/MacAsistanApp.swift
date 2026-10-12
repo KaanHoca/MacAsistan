@@ -10,7 +10,8 @@ struct MacAsistanApp: App {
         MenuBarExtra {
             PanelView().environmentObject(state)
         } label: {
-            Image(systemName: state.bekleyenKartlar.isEmpty ? "sparkles" : "sparkles.rectangle.stack.fill")
+            Image(systemName: state.duraklatildi ? "pause.circle"
+                  : state.bekleyenKartlar.isEmpty ? "sparkles" : "sparkles.rectangle.stack.fill")
         }
         .menuBarExtraStyle(.window)
     }
@@ -37,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let p = url.lastPathComponent
             Task { @MainActor in AppState.shared.projeDonusKontrol(p, zorla: true) }; return
         case "sor": Task { @MainActor in HizliPanel.goster() }; return
+        case "toparla": Task { @MainActor in await AppState.shared.hafizayiToparla() }; return
         default: break
         }
         let sekme: Sekme = switch url.host ?? "" {

@@ -19,11 +19,13 @@ enum Paths {
     static let bin = root.appendingPathComponent("bin")
     static let projeDurumuBetigi = bin.appendingPathComponent("proje-durumu.sh")
     static let bekci = root.appendingPathComponent("bekci.json")
+    static let toparlamaRaporu = hafiza.appendingPathComponent("toparlama.md")
+    static let hafizaYedek = hafiza.appendingPathComponent("yedek")
     static let projeler = home.appendingPathComponent("Desktop/Projeler")
     static let sonDevlog = projeler.appendingPathComponent("SON-DEVLOG.md")
 
     static func hazirla() {
-        for d in [root, inbox, hafiza, gunluk, aksiyonlar, sohbetler, bin] {
+        for d in [root, inbox, hafiza, gunluk, aksiyonlar, sohbetler, bin, hafizaYedek] {
             try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         }
         // Salt okunur git özet betiğini paket içinden kur (sohbet ve brifingler kullanır)
@@ -51,7 +53,11 @@ struct Olay {
 /// Asistanın sana sunduğu soru ya da öneri kartı.
 struct Kart: Codable, Identifiable, Equatable {
     enum Tur: String, Codable { case soru, oneri, gorev, bilgi }
-    enum Durum: String, Codable { case bekliyor, cevaplandi, onaylandi, reddedildi, kendiOnerisi = "kendi önerisiyle kapattı" }
+    enum Durum: String, Codable {
+        case bekliyor, cevaplandi, onaylandi, reddedildi
+        case kendiOnerisi = "kendi önerisiyle kapattı"
+        case yapildi = "kendisi yaptı"
+    }
     var id = UUID()
     var tur: Tur
     var baslik: String
@@ -70,6 +76,10 @@ struct Kart: Codable, Identifiable, Equatable {
     /// Kart konuşmasının claude oturumu
     var oturum: String? = nil
     var redNedeni: String? = nil
+    /// Ertelendiyse bu ana kadar bekleyenlerde görünmez
+    var erteleBitis: Date? = nil
+
+    var ertelendi: Bool { (erteleBitis ?? .distantPast) > .now }
 
     var konusmaVar: Bool { !(mesajlar ?? []).isEmpty }
     var kullaniciMesajlari: [String] { (mesajlar ?? []).filter { $0.rol == .sen }.map(\.metin) }
