@@ -1042,7 +1042,7 @@ final class AppState: ObservableObject {
         sohbetiKaydet()
         kaydet(Olay(kaynak: .asistan, tur: "sohbet", baslik: String(temiz.prefix(120)), detay: temiz))
         sohbetBekliyor = true
-        let istek = Brain.sohbetBaglami(simdi: simdiMetni, gorevler: gorevler) + "\n\n" + temiz
+        let istek = Brain.sohbetBaglami(simdi: simdiMetni, gorevler: gorevler, terminaller: TerminalYonetici.shared.baglamMetni) + "\n\n" + temiz
         let sistem = Brain.kisilik + "\n\n" + Brain.sohbetKurallari + "\n" + Brain.gitNotu
         let model = ayarlar.sohbetModeli
         let oturum = sohbetOturum
@@ -1079,11 +1079,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Asistan cevabındaki <hatirla>, <gorev>, <oneri> etiketlerini uygular ve metinden çıkarır.
+    /// Asistan cevabındaki <hatirla>, <gorev>, <oneri>, <aksiyon>, <terminal_kapat> etiketlerini uygular ve metinden çıkarır.
     private func etiketleriIsle(_ metin: String, kartIndex: Int? = nil) -> (String, [AksiyonOnerisi]) {
         var sonuc = metin
         var aksiyonlar: [AksiyonOnerisi] = []
-        let desen = #"<(hatirla|gorev|oneri|guncelle|aksiyon)([^>]*)>([\s\S]*?)</\1>"#
+        let desen = #"<(hatirla|gorev|oneri|guncelle|aksiyon|terminal_kapat)([^>]*)>([\s\S]*?)</\1>"#
         guard let rx = try? NSRegularExpression(pattern: desen) else { return (metin, []) }
         let ns = metin as NSString
         var notlar: [String] = []
@@ -1107,6 +1107,9 @@ final class AppState: ObservableObject {
                     let proje = attr["proje"] ?? (kartIndex.flatMap { kartlar.indices.contains($0) ? kartlar[$0].proje : nil })
                     aksiyonlar.insert(AksiyonOnerisi(proje: proje, istek: icerik), at: 0)
                 }
+            case "terminal_kapat":
+                let not = TerminalYonetici.shared.asistanKapat(attr["oturum"] ?? icerik)
+                if !not.isEmpty { notlar.append(not) }
             case "guncelle":
                 guard let k = kartIndex, kartlar.indices.contains(k) else { break }
                 if let v = attr["baslik"] { kartlar[k].baslik = v }

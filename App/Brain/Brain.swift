@@ -264,6 +264,8 @@ enum Brain {
        "Aksiyon Al" butonu çıkar; tıklarsa o projede Claude Code bu istekle başlar. "Claude Code'a şunu söyle" gibi
        talimat yazmak yerine HER ZAMAN bu etiketi kullan. İsteği Claude Code'un bağlamı olmadığını bilerek yaz.)
     <oneri proje="ProjeAdı" istek="Claude Code'a verilecek istek">kısa başlık</oneri>  (hemen değil, sonra değerlendirilecek bir fikir için kart açar)
+    <terminal_kapat oturum="kısa-id"></terminal_kapat>  (bağlamdaki Terminal oturumlarından birini kapatır; oturum="hepsi" hepsini.
+      Kullanıcı kapatmanı istediğinde ya da o terminaldeki işin bittiğini söylediğinde kullan. Hâlâ çalışan oturumu uygulama kapatmaz.)
     """
 
     static let kartKurallari = """
@@ -311,10 +313,12 @@ enum Brain {
         """
     }
 
-    static func sohbetBaglami(simdi: String, gorevler: [Gorev]) -> String {
+    static func sohbetBaglami(simdi: String, gorevler: [Gorev], terminaller: String) -> String {
         """
         [Bağlam — \(Tarih.uzun.string(from: .now)); kullanıcı şu an: \(simdi); açık görevler:
-        \(gorevMetni(gorevler))]
+        \(gorevMetni(gorevler))
+        MacAsistan Terminal sekmesindeki Claude Code oturumları:
+        \(terminaller)]
         """
     }
 }
