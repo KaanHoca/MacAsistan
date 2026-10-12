@@ -5,7 +5,8 @@ import SwiftUI
 @MainActor
 enum HizliPanel {
     private static var panel: KlavyePaneli?
-    private static var ustKenar: CGFloat = 0
+    /// Panelin merkezi: ekranın tam ortası. İçerik büyüyüp küçülse de merkez sabit kalır.
+    private static var merkez: NSPoint?
 
     static func degistir() {
         if let p = panel, p.isVisible { gizle() } else { goster() }
@@ -22,18 +23,14 @@ enum HizliPanel {
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = true
-            p.isMovableByWindowBackground = true
+            p.isMovableByWindowBackground = false
             p.hidesOnDeactivate = false
             let hc = NSHostingController(rootView: HizliView().environmentObject(AppState.shared))
             hc.sizingOptions = [.preferredContentSize]
             p.contentViewController = hc
-            // İçerik büyüdükçe üst kenar sabit kalsın (aşağı doğru uzasın)
+            // İçerik büyüdükçe merkez sabit kalsın
             NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { _ in
-                MainActor.assumeIsolated {
-                    guard let p = panel, ustKenar > 0 else { return }
-                    var f = p.frame
-                    if abs(f.maxY - ustKenar) > 1 { f.origin.y = ustKenar - f.height; p.setFrame(f, display: true) }
-                }
+                MainActor.assumeIsolated { ortala() }
             }
             NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: p, queue: .main) { _ in
                 MainActor.assumeIsolated { gizle() }
@@ -42,14 +39,20 @@ enum HizliPanel {
         }
         guard let p = panel else { return }
         let ekran = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
-        if let e = ekran?.visibleFrame {
-            ustKenar = e.maxY - e.height * 0.22
-            p.setFrameOrigin(NSPoint(x: e.midX - p.frame.width / 2, y: ustKenar - p.frame.height))
-        }
+        if let e = ekran?.visibleFrame { merkez = NSPoint(x: e.midX, y: e.midY) }
+        ortala()
         p.makeKeyAndOrderFront(nil)
         // İlk açılışta görünüm henüz bildirime abone olmamış olabilir; bir sonraki turda gönder
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             NotificationCenter.default.post(name: .hizliPanelAcildi, object: nil, userInfo: ["dikte": dikte])
+        }
+    }
+
+    private static func ortala() {
+        guard let p = panel, let m = merkez else { return }
+        let hedef = NSPoint(x: (m.x - p.frame.width / 2).rounded(), y: (m.y - p.frame.height / 2).rounded())
+        if abs(p.frame.origin.x - hedef.x) > 0.5 || abs(p.frame.origin.y - hedef.y) > 0.5 {
+            p.setFrameOrigin(hedef)
         }
     }
 
