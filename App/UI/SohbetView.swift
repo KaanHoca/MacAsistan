@@ -1,0 +1,235 @@
+import SwiftUI
+
+struct SohbetView: View {
+    @EnvironmentObject var state: AppState
+    @State private var metin = ""
+    @FocusState private var odak: Bool
+    @State private var gecmisAcik = false
+    @State private var secili: ArsivSohbet?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sohbetAlani
+            if gecmisAcik {
+                Divider()
+                GecmisListesi(secili: $secili).frame(width: 260)
+            }
+        }
+        .toolbar {
+            Button { gecmisAcik.toggle() } label: {
+                Label("Geçmiş sohbetler", systemImage: "clock.arrow.circlepath")
+            }
+            .help("Geçmiş sohbetler")
+            Button { state.yeniSohbet() } label: { Label("Yeni sohbet", systemImage: "square.and.pencil") }
+                .help("Bu sohbeti özetleyip arşive kaldırır ve yenisini açar")
+                .disabled(state.sohbetBekliyor || state.sohbet.isEmpty)
+        }
+        .sheet(item: $secili) { a in ArsivDetay(arsiv: a) }
+        .onAppear { odak = true }
+    }
+
+    private var sohbetAlani: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if state.sohbet.isEmpty {
+                            Text("Merhaba! Çalışmaların, projelerin ya da günün hakkında bir şey sorabilirsin. \"Yarın 10'da faturayı hatırlat\" gibi şeyler de söyleyebilirsin.")
+                                .foregroundStyle(.secondary).padding(.top, 30)
+                        }
+                        ForEach(state.sohbet) { m in
+                            Balon(mesaj: m) { a in state.aksiyonBaslat(a, mesaj: m.id) }.id(m.id)
+                        }
+                        if state.sohbetBekliyor {
+                            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Düşünüyor…").foregroundStyle(.secondary) }
+                                .id("bekliyor")
+                        }
+                    }
+                    .padding(16)
+                }
+                .onChange(of: state.sohbet.count) { _, _ in
+                    withAnimation { proxy.scrollTo(state.sohbet.last?.id, anchor: .bottom) }
+                }
+                .onChange(of: state.sohbetBekliyor) { _, b in
+                    if b { withAnimation { proxy.scrollTo("bekliyor", anchor: .bottom) } }
+                }
+                .onAppear { proxy.scrollTo(state.sohbet.last?.id, anchor: .bottom) }
+            }
+            Divider()
+            HStack(alignment: .bottom) {
+                TextField("Yaz…", text: $metin, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...6)
+                    .focused($odak)
+                    .onSubmit(gonder)
+                    .padding(8)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                Button(action: gonder) { Image(systemName: "paperplane.fill") }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(state.sohbetBekliyor || metin.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .padding(12)
+        }
+    }
+
+    private func gonder() {
+        let m = metin
+        metin = ""
+        state.gonder(m)
+    }
+}
+
+struct Balon: View {
+    let mesaj: SohbetMesaji
+    /// nil ise aksiyonlar salt okunur gösterilir (ör. arşiv)
+    var aksiyonAl: ((AksiyonOnerisi) -> Void)? = nil
+
+    var body: some View {
+        HStack {
+            if mesaj.rol == .sen { Spacer(minLength: 60) }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(LocalizedStringKey(mesaj.metin))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(mesaj.aksiyonlar ?? []) { a in AksiyonKutusu(aksiyon: a, aksiyonAl: aksiyonAl) }
+            }
+            .padding(10)
+            .background(mesaj.rol == .sen ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 12))
+            if mesaj.rol == .asistan { Spacer(minLength: 60) }
+        }
+    }
+}
+
+/// Asistanın önerdiği Claude Code işi + "Aksiyon Al" butonu
+struct AksiyonKutusu: View {
+    let aksiyon: AksiyonOnerisi
+    var aksiyonAl: ((AksiyonOnerisi) -> Void)?
+    @State private var acik = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Claude Code\(aksiyon.proje.map { " · \($0)" } ?? "")", systemImage: "terminal")
+                .font(.caption.bold()).foregroundStyle(.orange)
+            Text(aksiyon.istek).font(.callout)
+                .lineLimit(acik ? nil : 3)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .onTapGesture { acik.toggle() }
+            HStack {
+                if let t = aksiyon.baslatildi {
+                    Label("Başlatıldı \(Tarih.saat.string(from: t))", systemImage: "checkmark.circle.fill")
+                        .font(.caption).foregroundStyle(.green)
+                    if let aksiyonAl {
+                        Button("Tekrar") { aksiyonAl(aksiyon) }.controlSize(.small)
+                    }
+                } else if let aksiyonAl {
+                    Button { aksiyonAl(aksiyon) } label: { Label("Aksiyon Al", systemImage: "play.fill") }
+                        .buttonStyle(.borderedProminent).tint(.orange).controlSize(.small)
+                        .help("Bu isteği \(aksiyon.proje ?? "Projeler") klasöründe Claude Code ile Terminal'de başlatır")
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.orange.opacity(0.25)))
+    }
+}
+
+// MARK: - Geçmiş sohbetler
+
+struct GecmisListesi: View {
+    @EnvironmentObject var state: AppState
+    @Binding var secili: ArsivSohbet?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Geçmiş sohbetler").font(.headline).padding(12)
+            if state.arsiv.isEmpty {
+                Text("Henüz arşivlenmiş sohbet yok. \"Yeni sohbet\" dediğinde eskisi buraya gelir.")
+                    .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 12)
+                Spacer()
+            } else {
+                List(state.arsiv) { a in
+                    Button { secili = a } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(a.baslik).font(.callout.weight(.medium)).lineLimit(2)
+                            Text(ArsivDetay.tarih(a)).font(.caption2).foregroundStyle(.secondary)
+                            if let o = a.ozet {
+                                Text(o).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                            } else {
+                                HStack(spacing: 4) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Özetleniyor…").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Devam et") { state.sohbeteDevamEt(a) }
+                        Button("Sil", role: .destructive) { state.arsivSil(a) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ArsivDetay: View {
+    @EnvironmentObject var state: AppState
+    @Environment(\.dismiss) private var kapat
+    let arsiv: ArsivSohbet
+    @State private var silOnay = false
+
+    static func tarih(_ a: ArsivSohbet) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "tr_TR"); f.dateFormat = "d MMMM EEEE, HH:mm"
+        return f.string(from: a.baslangic) + " · \(a.mesajlar.count) mesaj"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(arsiv.baslik).font(.title3.weight(.semibold))
+                Text(Self.tarih(arsiv)).font(.caption).foregroundStyle(.secondary)
+                if let o = arsiv.ozet {
+                    Text(o).font(.callout).padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(16)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(arsiv.mesajlar) { m in Balon(mesaj: m) }
+                }
+                .padding(16)
+            }
+            Divider()
+            HStack {
+                Button(role: .destructive) { silOnay = true } label: { Label("Sil", systemImage: "trash") }
+                Spacer()
+                Button("Kapat") { kapat() }.keyboardShortcut(.cancelAction)
+                Button("Bu sohbete devam et") {
+                    state.sohbeteDevamEt(arsiv)
+                    kapat()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(state.sohbetBekliyor)
+            }
+            .padding(12)
+        }
+        .frame(width: 560, height: 520)
+        .confirmationDialog("Bu sohbet kalıcı olarak silinsin mi?", isPresented: $silOnay) {
+            Button("Sil", role: .destructive) { state.arsivSil(arsiv); kapat() }
+        } message: {
+            Text("Günlüğe yazılan özet ve öğrendikleri silinmez.")
+        }
+    }
+}

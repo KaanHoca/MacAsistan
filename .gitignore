@@ -1,0 +1,9 @@
+# Derleme çıktıları
+build/
+.build/
+DerivedData/
+
+# xcodegen ile project.yml'den üretilir (scripts/build.sh)
+*.xcodeproj/
+
+.DS_Store

@@ -1,0 +1,66 @@
+name: MacAsistan
+options:
+  bundleIdPrefix: com.recepkaancaglar
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    DEVELOPMENT_TEAM: SFHA5C9GZS
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_HARDENED_RUNTIME: YES
+targets:
+  MacAsistan:
+    type: application
+    platform: macOS
+    sources:
+      - App
+      - Shared
+      - path: hooks/proje-durumu.sh
+        buildPhase: resources
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleName: MacAsistan
+        CFBundleDisplayName: MacAsistan
+        LSUIElement: true
+        LSMinimumSystemVersion: "14.0"
+        NSAppleEventsUsageDescription: MacAsistan, Apple Mail gelen kutunu (gönderen, konu, cevaplandı mı) okuyup sana hatırlatma yapabilmek için izin ister. Mail göndermez, silmez.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.recepkaancaglar.macasistan
+            CFBundleURLSchemes: [macasistan]
+    entitlements:
+      path: App/MacAsistan.entitlements
+      properties:
+        com.apple.security.application-groups: [SFHA5C9GZS.com.recepkaancaglar.macasistan]
+        com.apple.security.automation.apple-events: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.recepkaancaglar.macasistan
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: MacAsistanWidget
+        embed: true
+  MacAsistanWidget:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Widget
+      - Shared
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: MacAsistan
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widget/MacAsistanWidget.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.application-groups: [SFHA5C9GZS.com.recepkaancaglar.macasistan]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.recepkaancaglar.macasistan.widget
