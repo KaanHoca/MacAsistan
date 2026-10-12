@@ -206,6 +206,8 @@ struct UzakDurum: Codable, Equatable {
     var brifingHazirlaniyor: Bool
     var duraklatBitis: Date?
     var bugunProjeler: [UzakProjeSure]
+    var haftalikOdak: [UzakProjeSure]       // son 7 gün, eskiden yeniye; ad = "Pzt", "Sal"…
+    var simdiBaslangic: Date?               // şu anki etkinliğin başladığı an
     var bekci: [UzakBulgu]
     var bekciTariyor: Bool
     var sonBekciTarama: Date?

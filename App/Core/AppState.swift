@@ -40,6 +40,11 @@ final class AppState: ObservableObject {
     @Published private(set) var erisimIzni = false
     @Published private(set) var hookKurulu = false
     @Published private(set) var bugunProjeler: [(String, Int)] = []
+    /// Son 7 günün odak süresi (dakika), eskiden yeniye — Şimdi panelindeki küçük grafik
+    @Published private(set) var haftalikOdak: [(Date, Int)] = []
+    private var sonHaftaHesabi = Date.distantPast
+    private struct BekciSonucu: Codable { var zaman: Date; var bulgular: [GitBekci.Bulgu] }
+    private static var bekciSonucDosyasi: URL { Paths.root.appendingPathComponent("bekci-sonuc.json") }
     @Published var ayarlar = Ayarlar()
     @Published private(set) var mailler: [MailObserver.Mail] = []
     @Published private(set) var mailHata: String?
@@ -101,6 +106,10 @@ final class AppState: ObservableObject {
             sohbetArsivId = s.arsivId
         }
         arsiviYukle()
+        if let b = JSONDosya.oku(Self.bekciSonucDosyasi, BekciSonucu.self) {
+            bekciBulgulari = b.bulgular
+            sonBekciTarama = b.zaman
+        }
         // Önceki açılışta özetlenemeden kalanları özetle
         // Tek tek ve açılış başına en fazla 5 (her biri ayrı bir claude süreci)
         let ozetsizler = Array(arsiv.filter { $0.ozet == nil }.prefix(5))
@@ -265,7 +274,14 @@ final class AppState: ObservableObject {
     // MARK: - Widget
 
     func snapshotGuncelle(zorla: Bool = false) {
-        bugunProjeler = store.bugunProjeSureleri()
+        // Yalnız değiştiyse yayınla: her yayın paneli baştan çizdiriyor
+        let yeni = store.bugunProjeSureleri()
+        if yeni.map(\.0) != bugunProjeler.map(\.0) || yeni.map(\.1) != bugunProjeler.map(\.1) { bugunProjeler = yeni }
+        if Date.now.timeIntervalSince(sonHaftaHesabi) > 60 || zorla {
+            sonHaftaHesabi = .now
+            let h = store.gunlukOdak(gun: 7)
+            if h.map(\.1) != haftalikOdak.map(\.1) || h.first?.0 != haftalikOdak.first?.0 { haftalikOdak = h }
+        }
         var s = WidgetSnapshot()
         s.simdi = simdiMetni
         s.simdiBaslangic = duraklatildi || simdi?.bosta == true ? nil : simdi?.basladi
@@ -562,6 +578,8 @@ final class AppState: ObservableObject {
         let bulgular = await Task.detached(priority: .utility) { GitBekci.tara(aktifler: aktifler) }.value
         bekciBulgulari = bulgular
         sonBekciTarama = .now
+        // Panel yeniden açılışta "0 bulgu" göstermesin diye son tarama saklanır
+        JSONDosya.yaz(Self.bekciSonucDosyasi, BekciSonucu(zaman: .now, bulgular: bulgular))
 
         // Sorunu giderilmiş bekçi kartlarını kendiliğinden kapat
         let simdikiImzalar = Set(bulgular.compactMap { Self.bekciImzasi($0.baslik) })

@@ -43,86 +43,7 @@ struct MainView: View {
     }
 }
 
-// MARK: - Şimdi
-
-struct SimdiView: View {
-    @EnvironmentObject var state: AppState
-    @State private var olaylar: [Olay] = []
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if !state.erisimIzni || !state.hookKurulu {
-                    KurulumUyari()
-                }
-
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(state.simdiMetni).font(.title2.weight(.semibold))
-                        if let not = state.durumNotu { Text(not).foregroundStyle(.secondary) }
-                        HStack(spacing: 12) {
-                            if let d = state.sonDusunme {
-                                Text("Son düşünme: \(Tarih.saat.string(from: d))").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Button(state.dusunuyor ? "Düşünüyor…" : "Şimdi düşün") { Task { await state.dusun() } }
-                                .disabled(state.dusunuyor).controlSize(.small)
-                        }
-                        if let h = state.sonHata { Text(h).font(.caption).foregroundStyle(.red) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } label: { Text("Şu an") }
-
-                HStack {
-                    Button {
-                        Task { await state.gunBrifingi() }
-                    } label: { Label(state.brifingHazirlaniyor ? "Hazırlanıyor…" : "Günün brifingi", systemImage: "sun.horizon") }
-                    .disabled(state.brifingHazirlaniyor)
-                    if let p = state.simdi?.proje {
-                        Button {
-                            state.projeDonusKontrol(p, zorla: true)
-                        } label: { Label("\(p): nerede kalmıştım?", systemImage: "arrow.uturn.backward.circle") }
-                    }
-                }
-
-                BekciKutusu()
-
-                if !state.bugunProjeler.isEmpty {
-                    GroupBox("Bugün") {
-                        let enCok = max(state.bugunProjeler.first?.1 ?? 1, 1)
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(state.bugunProjeler.prefix(8), id: \.0) { p in
-                                HStack {
-                                    Text(p.0).frame(width: 140, alignment: .leading).lineLimit(1)
-                                    GeometryReader { g in
-                                        Capsule().fill(.tint.opacity(0.5))
-                                            .frame(width: max(4, g.size.width * CGFloat(p.1) / CGFloat(enCok)))
-                                    }.frame(height: 8)
-                                    Text(p.1 >= 60 ? "\(p.1 / 60) sa \(p.1 % 60) dk" : "\(p.1) dk")
-                                        .font(.caption).foregroundStyle(.secondary).frame(width: 70, alignment: .trailing)
-                                }
-                            }
-                        }.padding(.vertical, 4)
-                    }
-                }
-
-                GroupBox("Son 3 saat") {
-                    if olaylar.isEmpty {
-                        Text("Henüz olay yok. Çalıştıkça burada görünecek.").foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        Text(Brain.olayOzeti(olaylar))
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-            .padding(20)
-        }
-        .onAppear { olaylar = state.sonOlaylar() }
-        .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in olaylar = state.sonOlaylar() }
-    }
-}
+// MARK: - Şimdi (gösterge paneli: SimdiPanosu.swift)
 
 struct KurulumUyari: View {
     @EnvironmentObject var state: AppState
@@ -498,41 +419,5 @@ struct KartView: View {
         guard !m.isEmpty, !bekliyor else { return }
         mesaj = ""
         state.kartaYaz(kart, m)
-    }
-}
-
-struct BekciKutusu: View {
-    @EnvironmentObject var state: AppState
-
-    var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 6) {
-                if state.bekciBulgulari.isEmpty {
-                    Text(state.sonBekciTarama == nil ? "Henüz tarama yapılmadı." : "Her şey yolunda görünüyor.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(state.bekciBulgulari, id: \.anahtar) { b in
-                        HStack(alignment: .top, spacing: 8) {
-                            Circle().fill(b.oncelik == 0 ? Color.red : b.oncelik == 1 ? Color.orange : Color.secondary)
-                                .frame(width: 8, height: 8).padding(.top, 5)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(b.baslik).font(.callout.weight(.medium))
-                                Text(b.aciklama).font(.caption).foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                }
-                HStack {
-                    if let t = state.sonBekciTarama {
-                        Text("Son tarama: \(Tarih.saat.string(from: t))").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(state.bekciTariyor ? "Taranıyor…" : "Şimdi tara") { Task { await state.bekciTara() } }
-                        .controlSize(.small).disabled(state.bekciTariyor)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: { Label("Proje bekçisi", systemImage: "shield.lefthalf.filled") }
     }
 }

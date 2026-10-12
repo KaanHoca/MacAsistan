@@ -403,6 +403,8 @@ final class UzakSunucu {
             brifingHazirlaniyor: s.brifingHazirlaniyor,
             duraklatBitis: s.duraklatildi ? s.duraklatBitis : nil,
             bugunProjeler: s.bugunProjeler.prefix(8).map { UzakProjeSure(ad: $0.0, dakika: $0.1) },
+            haftalikOdak: s.haftalikOdak.map { UzakProjeSure(ad: Tarih.kisaGun($0.0), dakika: $0.1) },
+            simdiBaslangic: s.duraklatildi || s.simdi?.bosta == true ? nil : s.simdi?.basladi,
             bekci: s.bekciBulgulari.map { UzakBulgu(id: $0.anahtar, proje: $0.proje, baslik: $0.baslik,
                                                     aciklama: $0.aciklama, oncelik: $0.oncelik) },
             bekciTariyor: s.bekciTariyor,

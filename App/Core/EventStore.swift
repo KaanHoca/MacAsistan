@@ -145,4 +145,31 @@ final class EventStore {
             return sonuc
         }
     }
+
+    /// Son `gun` günün (bugün dahil) toplam odak süresi, eskiden yeniye; olaysız günler 0
+    func gunlukOdak(gun: Int) -> [(Date, Int)] {
+        let takvim = Calendar.current
+        let bugun = takvim.startOfDay(for: .now)
+        guard let ilk = takvim.date(byAdding: .day, value: -(gun - 1), to: bugun) else { return [] }
+        var toplam: [String: Int] = [:]
+        q.sync {
+            var st: OpaquePointer?
+            let sql = """
+            SELECT date(ts, 'unixepoch', 'localtime'), SUM(sure) FROM olaylar
+            WHERE tur = 'odak' AND ts >= ? AND sure IS NOT NULL GROUP BY 1
+            """
+            guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return }
+            sqlite3_bind_double(st, 1, ilk.timeIntervalSince1970)
+            while sqlite3_step(st) == SQLITE_ROW {
+                guard let c = sqlite3_column_text(st, 0) else { continue }
+                toplam[String(cString: c)] = Int(sqlite3_column_double(st, 1) / 60)
+            }
+            sqlite3_finalize(st)
+        }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return (0..<gun).compactMap { i in
+            takvim.date(byAdding: .day, value: i, to: ilk).map { ($0, toplam[f.string(from: $0)] ?? 0) }
+        }
+    }
 }

@@ -39,6 +39,9 @@ private struct AnaSekmeler: View {
         .onChange(of: baglanti.acilacakTerminal) { _, id in
             if id != nil { sekme = .terminal }
         }
+        .onChange(of: baglanti.sekmeIstegi) { _, s in
+            if let s { sekme = s; baglanti.sekmeIstegi = nil }
+        }
         #if DEBUG
         .onAppear {
             let e = ProcessInfo.processInfo.environment["MACASISTAN_SEKME"]

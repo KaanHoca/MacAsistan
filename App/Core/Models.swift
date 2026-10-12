@@ -106,6 +106,11 @@ enum Tarih {
         let f = DateFormatter(); f.locale = Locale(identifier: "tr_TR"); f.dateFormat = "d MMMM yyyy EEEE HH:mm"; return f
     }()
     static var bugun: String { gun.string(from: .now) }
+    /// "Pzt", "Sal"… (Şimdi panelindeki haftalık grafik)
+    static func kisaGun(_ d: Date) -> String { kisaGunBicimi.string(from: d) }
+    private static let kisaGunBicimi: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "tr_TR"); f.dateFormat = "EEE"; return f
+    }()
 }
 
 enum JSONDosya {
