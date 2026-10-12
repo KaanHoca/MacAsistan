@@ -31,6 +31,9 @@ final class UzakSunucu {
         let param = NWParameters.tcp
         param.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
         param.allowLocalEndpointReuse = true
+        // Çift yığınlı (IPv6 joker) dinleyici Tailscale'in utun arayüzünden gelen IPv4 bağlantılarında
+        // el sıkışmayı tamamlamıyor (bağlantı "preparing"de kalıyor); IPv4'e sabitle
+        (param.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = .v4
         guard let port = NWEndpoint.Port(rawValue: UInt16(kayit.port)),
               let d = try? NWListener(using: param, on: port) else { return }
         d.newConnectionHandler = { [weak self] b in
