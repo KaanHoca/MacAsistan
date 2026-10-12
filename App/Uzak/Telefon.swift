@@ -24,6 +24,9 @@ final class Telefon: ObservableObject {
         var apnsToken: String
         var ortam: String           // development | production
         var guncellendi: Date
+        /// Canlı kartı (Live Activity) push ile başlatma adresi ve açık kartın güncelleme adresi
+        var laBaslatToken: String? = nil
+        var laToken: String? = nil
     }
     struct Kayit: Codable {
         var token: String
@@ -116,10 +119,28 @@ final class Telefon: ObservableObject {
 
     func cihazKaydet(ad: String, apnsToken: String, ortam: String) {
         guard var k = kayit else { return }
+        let eski = k.cihazlar.first { $0.ad == ad }
         k.cihazlar.removeAll { $0.apnsToken == apnsToken || $0.ad == ad }
-        k.cihazlar.append(Cihaz(ad: ad, apnsToken: apnsToken, ortam: ortam, guncellendi: .now))
+        k.cihazlar.append(Cihaz(ad: ad, apnsToken: apnsToken, ortam: ortam, guncellendi: .now,
+                                laBaslatToken: eski?.laBaslatToken, laToken: eski?.laToken))
         kayit = k
         kaydet()
+    }
+
+    /// Telefon canlı kart adreslerini bildirdi (laToken "" = kart kapandı)
+    func canliKartKaydet(ad: String, baslat: String?, guncelle: String?) {
+        guard var k = kayit, let i = k.cihazlar.firstIndex(where: { $0.ad == ad }) else { return }
+        if let baslat { k.cihazlar[i].laBaslatToken = baslat.isEmpty ? nil : baslat }
+        if let guncelle { k.cihazlar[i].laToken = guncelle.isEmpty ? nil : guncelle }
+        kayit = k
+        kaydet()
+        CanliKart.shared.adresDegisti()
+    }
+
+    /// Canlı kart push'u (başlat / güncelle / bitir). Dönüş: başarılı mı
+    @discardableResult
+    func canliKartGonder(_ veri: Data, cihaz: Cihaz, token: String) async -> Bool {
+        await gonder(veri, cihaz: cihaz, id: UUID().uuidString, token: token, canliKart: true) == .tamam
     }
 
     /// Tailscale'in bu Mac'e verdiği MagicDNS adı (ör. recep-macbook-air.tail1234.ts.net)
@@ -232,16 +253,16 @@ final class Telefon: ObservableObject {
         return deger
     }
 
-    private func gonder(_ veri: Data, cihaz: Cihaz, id: String) async -> PushSonucu {
+    private func gonder(_ veri: Data, cihaz: Cihaz, id: String, token: String? = nil, canliKart: Bool = false) async -> PushSonucu {
         guard let jwt = jwtAl() else { return .kalici }
         let sunucu = cihaz.ortam == "production" ? "api.push.apple.com" : "api.sandbox.push.apple.com"
-        guard let url = URL(string: "https://\(sunucu)/3/device/\(cihaz.apnsToken)") else { return .kalici }
+        guard let url = URL(string: "https://\(sunucu)/3/device/\(token ?? cihaz.apnsToken)") else { return .kalici }
         var istek = URLRequest(url: url)
         istek.httpMethod = "POST"
         istek.httpBody = veri
         istek.setValue("bearer \(jwt)", forHTTPHeaderField: "authorization")
-        istek.setValue(Self.mobilBundle, forHTTPHeaderField: "apns-topic")
-        istek.setValue("alert", forHTTPHeaderField: "apns-push-type")
+        istek.setValue(canliKart ? Self.mobilBundle + ".push-type.liveactivity" : Self.mobilBundle, forHTTPHeaderField: "apns-topic")
+        istek.setValue(canliKart ? "liveactivity" : "alert", forHTTPHeaderField: "apns-push-type")
         istek.setValue("10", forHTTPHeaderField: "apns-priority")
         istek.setValue(UUID(uuidString: id)?.uuidString ?? UUID().uuidString, forHTTPHeaderField: "apns-id")
         istek.timeoutInterval = 20

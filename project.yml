@@ -80,6 +80,8 @@ targets:
     sources:
       - Mobil
       - Shared/UzakModeller.swift
+      - Shared/ClaudeAktivite.swift
+      - Shared/IzinNiyeti.swift
     info:
       path: Mobil/Info.plist
       properties:
@@ -89,6 +91,10 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSCameraUsageDescription: Mac'teki eşleme QR kodunu taramak için kamera kullanılır.
         NSFaceIDUsageDescription: Mac'ine telefondan erişim olduğu için uygulama Face ID ile kilitlenir.
+        NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.recepkaancaglar.macasistan.mobil
+            CFBundleURLSchemes: [macasistanmobil]
         NSAppTransportSecurity:
           NSExceptionDomains:
             ts.net:
@@ -100,9 +106,29 @@ targets:
         aps-environment: development
     dependencies:
       - package: SwiftTerm
+      - target: MacAsistanMobilWidget
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.recepkaancaglar.macasistan.mobil
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SUPPORTS_MACCATALYST: NO
+  MacAsistanMobilWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - MobilWidget
+      - Shared/ClaudeAktivite.swift
+      - Shared/IzinNiyeti.swift
+    info:
+      path: MobilWidget/Info.plist
+      properties:
+        CFBundleDisplayName: MacAsistan
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.recepkaancaglar.macasistan.mobil.widget
+        TARGETED_DEVICE_FAMILY: "1"

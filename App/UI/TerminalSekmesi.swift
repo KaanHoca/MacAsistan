@@ -16,7 +16,11 @@ final class TerminalOturumu: ObservableObject, Identifiable {
     let istek: String           // Claude Code isteği; kabukta boş
     let dizin: String
     let baslangic: Date
-    @Published var durum: Durum = .basliyor
+    @Published var durum: Durum = .basliyor {
+        didSet { if durum == .calisiyor, oldValue != .calisiyor { calismaBaslangici = .now } }
+    }
+    /// Claude Code'un şu anki işe başladığı an (canlı kartta süre sayacı)
+    var calismaBaslangici: Date?
     @Published var sonYanit: String?
     /// Ekranda cevap bekleyen soru (izin isteği vb.)
     @Published var soru: TerminalSorusu?

@@ -21,6 +21,8 @@ final class Baglanti: ObservableObject {
     private var gidenZamani: [String: Date] = [:]
     private var gidenlerGonderiliyor = false
     private var yoklama: Task<Void, Never>?
+    /// Canlı karta ya da bildirime dokununca açılacak terminal
+    @Published var acilacakTerminal: String?
     /// Canlı terminal alıcıları (terminalId → baytlar / yayın bitti)
     private var canliAlicilar: [String: (ArraySlice<UInt8>) -> Void] = [:]
     private var canliBitisleri: [String: () -> Void] = [:]

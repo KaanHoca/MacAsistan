@@ -53,6 +53,11 @@ struct TerminalEkrani: View {
             .navigationTitle("Terminal")
             .navigationDestination(for: String.self) { id in TerminalDetay(id: id) }
             .navigationDestination(item: $acilan) { id in TerminalDetay(id: id) }
+            .onChange(of: baglanti.acilacakTerminal, initial: true) { _, id in
+                guard let id else { return }
+                baglanti.acilacakTerminal = nil
+                if !id.isEmpty { acilan = id }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

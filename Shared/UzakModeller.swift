@@ -151,6 +151,8 @@ struct UzakIstek: Codable {
     var ayarlar: UzakAyarlar? = nil
     var apnsToken: String? = nil    // apnsKaydet
     var apnsOrtam: String? = nil    // "development" | "production"
+    var laBaslatToken: String? = nil   // apnsKaydet: canlı kartı push ile başlatma adresi (iOS 17.2+)
+    var laToken: String? = nil         // apnsKaydet: açık canlı kartın güncelleme adresi; "" = kart kapandı
 }
 
 /// Mac'ten telefona

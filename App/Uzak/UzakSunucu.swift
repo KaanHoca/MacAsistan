@@ -162,6 +162,9 @@ final class UzakSunucu {
         switch istek.tip {
         case .merhaba:
             gonder(UzakYanit(tip: .durum, istekId: id, durum: durum()), i)
+        case .apnsKaydet where istek.laBaslatToken != nil || istek.laToken != nil:
+            Telefon.shared.canliKartKaydet(ad: istek.cihaz ?? i.cihaz, baslat: istek.laBaslatToken, guncelle: istek.laToken)
+            tamam()
         case .apnsKaydet:
             guard let tk = istek.apnsToken, !tk.isEmpty else { return hata("Token yok") }
             Telefon.shared.cihazKaydet(ad: istek.cihaz ?? i.cihaz, apnsToken: tk, ortam: istek.apnsOrtam ?? "development")
