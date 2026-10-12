@@ -41,12 +41,19 @@ final class Kilit: ObservableObject {
         guard kilitli, !soruluyor else { return }
         let c = LAContext()
         var hata: NSError?
-        guard c.canEvaluatePolicy(.deviceOwnerAuthentication, error: &hata) else { kilitli = false; return }
+        guard c.canEvaluatePolicy(.deviceOwnerAuthentication, error: &hata) else {
+            kilitli = false
+            MobilDelegate.bildirimeKaydol()
+            return
+        }
         soruluyor = true
         c.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Mac'ine erişmek için kimliğini doğrula") { tamam, _ in
             Task { @MainActor in
                 self.soruluyor = false
-                if tamam { self.kilitli = false }
+                if tamam {
+                    self.kilitli = false
+                    MobilDelegate.bildirimeKaydol()
+                }
             }
         }
     }
@@ -64,11 +71,16 @@ final class MobilDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
                 UNNotificationAction(identifier: "izin-hayir", title: "Hayır", options: [.destructive, .authenticationRequired]),
             ], intentIdentifiers: []),
         ])
-        merkez.requestAuthorization(options: [.alert, .sound, .badge]) { izin, _ in
-            guard izin else { return }
-            DispatchQueue.main.async { application.registerForRemoteNotifications() }
-        }
         return true
+    }
+
+    /// Face ID kilidi açıldıktan sonra: izin penceresi Face ID penceresiyle üst üste binmesin.
+    /// İzin bir kez sorulur; sonraki açılışlarda yalnız cihaz adresini (token) yeniler.
+    static func bildirimeKaydol() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { izin, _ in
+            guard izin else { return }
+            DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+        }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
