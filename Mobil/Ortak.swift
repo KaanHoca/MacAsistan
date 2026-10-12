@@ -81,18 +81,16 @@ struct DurumSeridi: View {
 }
 
 extension View {
-    /// Her sekmenin ortak çerçevesi: bağlantı şeridi + hata uyarısı
+    /// Her sekmenin ortak çerçevesi: bağlantı şeridi
     func mobilCerceve() -> some View { modifier(MobilCerceve()) }
 }
 
 private struct MobilCerceve: ViewModifier {
     @EnvironmentObject var baglanti: Baglanti
     func body(content: Content) -> some View {
-        content
-            .safeAreaInset(edge: .top, spacing: 0) { DurumSeridi() }
-            .alert("MacAsistan", isPresented: Binding(get: { baglanti.uyari != nil }, set: { if !$0 { baglanti.uyari = nil } })) {
-                Button("Tamam") { baglanti.uyari = nil }
-            } message: { Text(baglanti.uyari ?? "") }
+        // Uyarı burada değil kökte (KokView) gösterilir: her sekmeye bağlı ayrı uyarılar aynı anda
+        // açılmaya çalışıp birbirini hemen kapatıyordu
+        content.safeAreaInset(edge: .top, spacing: 0) { DurumSeridi() }
     }
 }
 

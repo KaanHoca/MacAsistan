@@ -16,6 +16,9 @@ struct KokView: View {
                 KilitPerdesi()
             }
         }
+        .alert("MacAsistan", isPresented: Binding(get: { baglanti.uyari != nil }, set: { if !$0 { baglanti.uyari = nil } })) {
+            Button("Tamam") { baglanti.uyari = nil }
+        } message: { Text(baglanti.uyari ?? "") }
     }
 }
 

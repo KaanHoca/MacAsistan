@@ -99,10 +99,16 @@ final class UzakSunucu {
         i.baglanti.receiveMessage { [weak self, weak i] veri, baglam, _, hata in
             MainActor.assumeIsolated {
                 guard let self, let i else { return }
-                let ikili = (baglam?.protocolMetadata(definition: NWProtocolWebSocket.definition)
-                             as? NWProtocolWebSocket.Metadata)?.opcode == .binary
+                let tur = (baglam?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                           as? NWProtocolWebSocket.Metadata)?.opcode
+                // Yalnız veri çerçeveleri: telefonun 20 sn'lik ping'i (ve pong/close) mesaj sanılıp
+                // "Mesaj çözülemedi" hatası doğuruyordu
                 if let veri, !veri.isEmpty {
-                    if ikili { self.canliGirdi(veri, i) } else { self.isle(veri, i) }
+                    switch tur {
+                    case .binary: self.canliGirdi(veri, i)
+                    case .text: self.isle(veri, i)
+                    default: break
+                    }
                 }
                 if hata == nil, self.istemciler[ObjectIdentifier(i)] != nil { self.dinle(i) } else { self.kapat(i) }
             }
