@@ -36,6 +36,7 @@ final class TerminalOturumu: ObservableObject, Identifiable {
         self.dizin = dizin
         self.baslangic = baslangic
         self.gorunum = TerminalGorunumu(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        TerminalGorunumu.kaydirmayiYakala()
     }
 
     var bitti: Bool { if case .kapandi = durum { true } else { false } }
@@ -50,6 +51,43 @@ final class TerminalOturumu: ObservableObject, Identifiable {
 
 /// ⌘A ana menüde "Tümünü Seç" olmasa da terminalde çalışsın
 final class TerminalGorunumu: LocalProcessTerminalView {
+    /// Trackpad'in küçük kaydırma adımları biriktirilir; yaklaşık bir satır olunca tek tekerlek olayı gider
+    private var kaydirmaBirikimi: CGFloat = 0
+
+    /// tmux kendi ekranında (alternate screen) çalışır; terminal görünümünün kendi geçmişi boştur ve
+    /// SwiftTerm tekerleği uygulamaya iletmez, bu yüzden kaydırma hiçbir şey yapmıyordu. Fare izleme açıksa
+    /// (tmux mouse on) tekerleği tmux'a gönder; tmux kendi geçmişinde kaydırma kipine geçer.
+    /// SwiftTerm'in scrollWheel'i ezilemediği için olay, görünüme ulaşmadan yerel izleyiciyle yakalanır.
+    /// Dönüş: olay işlendi mi
+    func tmuxaKaydir(_ event: NSEvent) -> Bool {
+        guard terminal.mouseMode != .off else { return false }
+        let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 14 : event.deltaY
+        kaydirmaBirikimi += dy
+        let adim = Int(kaydirmaBirikimi.rounded(.towardZero))
+        guard adim != 0 else { return true }
+        kaydirmaBirikimi -= CGFloat(adim)
+        let dugme = terminal.encodeButton(button: adim > 0 ? 4 : 5, release: false, shift: false, meta: false, control: false)
+        for _ in 0..<min(abs(adim), 8) { terminal.sendEvent(buttonFlags: dugme, x: 0, y: 0) }
+        return true
+    }
+
+    private static var kaydirmaIzleyicisi: Any?
+
+    /// İmleç bir terminalin üzerindeyken tekerlek olaylarını tmux'a yönlendirir (bir kez kurulur)
+    static func kaydirmayiYakala() {
+        guard kaydirmaIzleyicisi == nil else { return }
+        kaydirmaIzleyicisi = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { olay in
+            // hitTest noktayı görünümün üst görünümünün koordinatlarında bekler
+            guard let icerik = olay.window?.contentView,
+                  let vurulan = icerik.hitTest(icerik.superview?.convert(olay.locationInWindow, from: nil) ?? olay.locationInWindow)
+            else { return olay }
+            var v: NSView? = vurulan
+            while let g = v, !(g is TerminalGorunumu) { v = g.superview }
+            guard let t = v as? TerminalGorunumu else { return olay }
+            return t.tmuxaKaydir(olay) ? nil : olay
+        }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self,
               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {

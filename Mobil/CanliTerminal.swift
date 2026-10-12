@@ -19,6 +19,13 @@ struct CanliTerminal: UIViewRepresentable {
         t.nativeForegroundColor = UIColor(white: 0.92, alpha: 1)
         // TerminalView bir kaydırma görünümü: iOS onu gezinme çubuğunun altına uzatıp üst satırları gizliyordu
         t.contentInsetAdjustmentBehavior = .never
+        // Geçmiş tmux'ta: SwiftTerm'in kendi kaydırması boş tampon üzerinde çalışıyor, fare raporlaması da
+        // parmak sürüklemesini tmux'a seçim olarak gönderiyordu. Dikey sürüklemeyi tekerlek olayına çevir.
+        t.allowMouseReporting = false
+        t.isScrollEnabled = false
+        let surukle = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Koordinator.kaydir(_:)))
+        surukle.maximumNumberOfTouches = 1
+        t.addGestureRecognizer(surukle)
         context.coordinator.gorunum = t
         baglanti.canliDinle(terminalId, veri: { [weak t] baytlar in t?.feed(byteArray: baytlar) },
                             bitti: { [weak c = context.coordinator] in c?.yayinBitti() })
@@ -69,6 +76,27 @@ struct CanliTerminal: UIViewRepresentable {
         }
 
         @MainActor func birak() { ust.baglanti.canliBirak(ust.terminalId) }
+
+        private var oncekiY: CGFloat = 0
+
+        /// Parmak aşağı → geçmişe (yukarı) kaydır. Her ~satır yüksekliği bir tekerlek olayı.
+        @MainActor @objc func kaydir(_ g: UIPanGestureRecognizer) {
+            guard let t = gorunum else { return }
+            let y = g.translation(in: t).y
+            if g.state == .began { oncekiY = 0 }
+            let satir = max(t.font.lineHeight, 8)
+            var fark = y - oncekiY
+            while abs(fark) >= satir {
+                let yukari = fark > 0
+                let terminal = t.getTerminal()
+                if terminal.mouseMode != .off {
+                    let dugme = terminal.encodeButton(button: yukari ? 4 : 5, release: false, shift: false, meta: false, control: false)
+                    terminal.sendEvent(buttonFlags: dugme, x: 0, y: 0)
+                }
+                oncekiY += yukari ? satir : -satir
+                fark = y - oncekiY
+            }
+        }
 
         @MainActor func yayinBitti() {
             basladi = false
