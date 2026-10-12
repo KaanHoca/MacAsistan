@@ -2,7 +2,7 @@ import Carbon.HIToolbox
 import Foundation
 
 /// Sistem genelinde kısayollar. Carbon hot key API'si erişilebilirlik izni istemez.
-/// 1: ⌥Space → hızlı soru · 2: ⌥⇧Space → konuşarak sor
+/// 1: ⌥Space → hızlı soru · 2: ⌃⌥Space → konuşarak sor
 final class GlobalKisayol {
     static let shared = GlobalKisayol()
     private var eylemler: [UInt32: () -> Void] = [:]

@@ -158,7 +158,7 @@ final class AppState: ObservableObject {
         mailObs.baslat()
 
         GlobalKisayol.shared.kaydet(id: 1, tus: kVK_Space, degistirici: optionKey) { HizliPanel.degistir() }
-        GlobalKisayol.shared.kaydet(id: 2, tus: kVK_Space, degistirici: optionKey | shiftKey) { HizliPanel.goster(dikte: true) }
+        GlobalKisayol.shared.kaydet(id: 2, tus: kVK_Space, degistirici: controlKey | optionKey) { HizliPanel.goster(dikte: true) }
         kisayolKayitli = GlobalKisayol.shared.kayitli
         dikteKisayolKayitli = GlobalKisayol.shared.dikteKayitli
 

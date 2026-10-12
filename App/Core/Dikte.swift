@@ -113,7 +113,7 @@ final class Dikte: ObservableObject {
 /// Bir metin alanının yanına konan mikrofon. Söylenenler alandaki mevcut metnin sonuna eklenir.
 struct MikrofonButonu: View {
     @Binding var metin: String
-    /// Değeri her arttığında dinlemeyi başlatır (ör. ⌥⇧Space ile açılan panel)
+    /// Değeri her arttığında dinlemeyi başlatır (ör. ⌃⌥Space ile açılan panel)
     var tetik: Int = 0
     @ObservedObject private var dikte = Dikte.shared
     @State private var id = UUID()

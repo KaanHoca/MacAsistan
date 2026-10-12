@@ -134,7 +134,7 @@ struct HizliView: View {
                 }
                 Spacer()
                 Button("Sohbette aç") { HizliPanel.gizle(); AnaPencere.goster(.sohbet) }.buttonStyle(.link)
-                Text("⌥⇧Space: konuşarak sor · esc").foregroundStyle(.tertiary)
+                Text("⌃⌥Space: konuşarak sor · esc").foregroundStyle(.tertiary)
             }
             .font(.caption)
             .foregroundStyle(.secondary)

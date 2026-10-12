@@ -158,8 +158,8 @@ struct AyarlarView: View {
                     else { Text("⌥ Space başka bir uygulamada kullanılıyor").foregroundStyle(.red) }
                 }
                 LabeledContent("Konuşarak sor kısayolu") {
-                    if state.dikteKisayolKayitli { Text("⌥ ⇧ Space").font(.body.monospaced()) }
-                    else { Text("⌥ ⇧ Space başka bir uygulamada kullanılıyor").foregroundStyle(.red) }
+                    if state.dikteKisayolKayitli { Text("⌃ ⌥ Space").font(.body.monospaced()) }
+                    else { Text("⌃ ⌥ Space başka bir uygulamada kullanılıyor").foregroundStyle(.red) }
                 }
                 Toggle("Günaydın brifingi", isOn: $state.ayarlar.sabahBrifingi)
                 Stepper("Projeye \(Int(state.ayarlar.donusEsigiSaat)) saat ara verince \"nerede kalmıştın\" notu",
