@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 
 xcodegen generate --quiet
 xcodebuild -project MacAsistan.xcodeproj -scheme MacAsistan -configuration Release \
-  -derivedDataPath build/DerivedData -allowProvisioningUpdates \
+  -derivedDataPath build/DerivedData -allowProvisioningUpdates -skipPackagePluginValidation \
   -quiet build
 
 APP="build/DerivedData/Build/Products/Release/MacAsistan.app"

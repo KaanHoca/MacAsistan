@@ -130,7 +130,7 @@ struct AksiyonKutusu: View {
                 } else if let aksiyonAl {
                     Button { aksiyonAl(aksiyon) } label: { Label("Aksiyon Al", systemImage: "play.fill") }
                         .buttonStyle(.borderedProminent).tint(.orange).controlSize(.small)
-                        .help("Bu isteği \(aksiyon.proje ?? "Projeler") klasöründe Claude Code ile Terminal'de başlatır")
+                        .help("Bu isteği \(aksiyon.proje ?? "Projeler") klasöründe Claude Code ile MacAsistan'ın Terminal sekmesinde başlatır")
                 }
             }
         }

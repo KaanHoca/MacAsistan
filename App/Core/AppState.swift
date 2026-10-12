@@ -6,13 +6,14 @@ import UserNotifications
 import WidgetKit
 
 enum Sekme: String, CaseIterable, Identifiable {
-    case simdi = "Şimdi", kartlar = "Sorular", sohbet = "Sohbet", gorevler = "Yapılacaklar", ben = "Ben"
+    case simdi = "Şimdi", kartlar = "Sorular", sohbet = "Sohbet", terminal = "Terminal", gorevler = "Yapılacaklar", ben = "Ben"
     var id: String { rawValue }
     var ikon: String {
         switch self {
         case .simdi: "waveform.path.ecg"
         case .kartlar: "questionmark.bubble"
         case .sohbet: "bubble.left.and.bubble.right"
+        case .terminal: "terminal"
         case .gorevler: "checklist"
         case .ben: "person.crop.circle"
         }
@@ -136,8 +137,10 @@ final class AppState: ObservableObject {
         claudeObs.onDegisim = { [weak self] in
             guard let self else { return }
             self.claudeOturumlari = self.claudeObs.acikOturumlar
+            TerminalYonetici.shared.hookGuncelle(self.claudeObs.oturumlar)
             self.snapshotGuncelle()
         }
+        TerminalYonetici.shared.onHaber = { [weak self] o, yanit in self?.terminalHaberi(o, yanit: yanit) }
         mailObs.onOlay = { [weak self] o in Task { @MainActor in self?.kaydet(o) } }
         mailObs.onDurum = { [weak self] m, h in
             Task { @MainActor in
@@ -877,6 +880,25 @@ final class AppState: ObservableObject {
         }
         Aksiyon.claudeBaslat(proje: a.proje, istek: a.istek)
         kaydet(Olay(kaynak: .asistan, tur: "aksiyon", proje: a.proje, baslik: String(a.istek.prefix(120)), detay: a.istek))
+    }
+
+    /// Uygulama içi terminaldeki Claude Code cevap verdi ya da kapandı: sohbete yaz, bakmıyorsan bildir
+    private func terminalHaberi(_ o: TerminalOturumu, yanit: String) {
+        let yer = o.proje ?? "Projeler"
+        let kapandi = o.bitti
+        let baslik = kapandi ? "Claude Code kapandı · \(yer)" : "Claude Code cevap verdi · \(yer)"
+        let ozet = yanit.trimmingCharacters(in: .whitespacesAndNewlines)
+        var metin = "🖥️ **\(baslik)**\nİstek: \(o.istek.prefix(200))"
+        if !ozet.isEmpty { metin += "\n\n\(ozet.prefix(1500))" }
+        sohbet.append(SohbetMesaji(rol: .asistan, metin: metin))
+        sohbetiKaydet()
+        if !TerminalYonetici.shared.bakiliyor(o) {
+            let icerik = UNMutableNotificationContent()
+            icerik.title = baslik
+            icerik.body = ozet.isEmpty ? String(o.istek.prefix(150)) : String(ozet.prefix(200))
+            icerik.userInfo = ["terminal": o.id]
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: icerik, trigger: nil))
+        }
     }
 
     /// Kartın içeriğinden ve üzerine yapılan konuşmadan Claude Code isteği taslağı

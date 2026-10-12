@@ -4,6 +4,10 @@ options:
   deploymentTarget:
     macOS: "14.0"
   createIntermediateGroups: true
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.11.2  # 1.12+ Metal Toolchain istiyor
 settings:
   base:
     DEVELOPMENT_TEAM: SFHA5C9GZS
@@ -47,6 +51,7 @@ targets:
     dependencies:
       - target: MacAsistanWidget
         embed: true
+      - package: SwiftTerm
   MacAsistanWidget:
     type: app-extension
     platform: macOS

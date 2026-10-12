@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MainView: View {
     @EnvironmentObject var state: AppState
+    @ObservedObject private var terminal = TerminalYonetici.shared
 
     var body: some View {
         NavigationSplitView {
@@ -14,6 +15,10 @@ struct MainView: View {
                             Text("\(state.bekleyenKartlar.count)").font(.caption.bold())
                                 .padding(.horizontal, 6).padding(.vertical, 1)
                                 .background(.orange.opacity(0.25), in: Capsule())
+                        }
+                        if s == .terminal, terminal.calisanSayisi > 0 {
+                            Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.orange)
+                                .help("\(terminal.calisanSayisi) Claude Code işi çalışıyor")
                         }
                         if s == .gorevler, !state.acikGorevler.isEmpty {
                             Text("\(state.acikGorevler.count)").font(.caption).foregroundStyle(.secondary)
@@ -28,6 +33,7 @@ struct MainView: View {
             case .simdi: SimdiView()
             case .kartlar: KartlarView()
             case .sohbet: SohbetView()
+            case .terminal: TerminalSekmesi().environmentObject(terminal)
             case .gorevler: GorevlerView()
             case .ben: BenView()
             }

@@ -9,6 +9,7 @@ final class ClaudeObserver {
         var sonIstek: String?
         var sonAktivite: Date
         var calisiyor: Bool
+        var sonYanit: String? = nil
     }
 
     var onOlay: ((Olay) -> Void)?
@@ -72,6 +73,7 @@ final class ClaudeObserver {
         case "Stop":
             o.calisiyor = false
             let yanit = (j["transcript_path"] as? String).flatMap(Self.sonYanit) ?? ""
+            o.sonYanit = yanit
             onOlay?(Olay(ts: ts, kaynak: .claude, tur: "yanit", proje: proje,
                          baslik: String(yanit.prefix(120)), detay: String(yanit.prefix(1500))))
         case "SessionEnd":

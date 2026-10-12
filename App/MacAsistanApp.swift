@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         let sekme: Sekme = switch url.host ?? "" {
         case "sohbet": .sohbet
+        case "terminal": .terminal
         case "sorular": .kartlar
         case "gorevler": .gorevler
         case "ben": .ben
@@ -53,8 +54,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        let ham = response.notification.request.content.userInfo["sekme"] as? String
-        Task { @MainActor in AnaPencere.goster(Sekme(rawValue: ham ?? "") ?? .kartlar) }
+        let bilgi = response.notification.request.content.userInfo
+        let ham = bilgi["sekme"] as? String
+        let terminal = bilgi["terminal"] as? String
+        Task { @MainActor in
+            if let terminal {
+                TerminalYonetici.shared.secili = terminal
+                TerminalYonetici.shared.goster()
+            } else {
+                AnaPencere.goster(Sekme(rawValue: ham ?? "") ?? .kartlar)
+            }
+        }
         completionHandler()
     }
 
@@ -68,6 +78,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 @MainActor
 enum AnaPencere {
     private static var pencere: NSWindow?
+
+    /// Ana pencere şu an önde ve etkin mi
+    static var onde: Bool { NSApp.isActive && pencere?.isKeyWindow == true }
 
     static func goster(_ sekme: Sekme? = nil) {
         if let sekme { AppState.shared.sekme = sekme }
