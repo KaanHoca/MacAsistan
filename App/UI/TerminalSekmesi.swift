@@ -2,34 +2,51 @@ import SwiftUI
 import AppKit
 import SwiftTerm
 
-/// MacAsistan'ın içinden başlatılan bir Claude Code oturumu. Terminal görünümü oturum boyunca yaşar,
-/// sekme değişse de pencere kapansa da süreç sürer.
+/// MacAsistan'ın içindeki bir terminal: Claude Code işi ya da bir proje klasöründe düz kabuk.
+/// Terminal görünümü oturum boyunca yaşar; tmux varsa süreç uygulama kapansa/çökse bile sürer
+/// ve MacAsistan yeniden açılınca kaldığı yerden bağlanır.
 @MainActor
 final class TerminalOturumu: ObservableObject, Identifiable {
     enum Durum: Equatable { case basliyor, calisiyor, sirasende, kapandi(Int32?) }
+    enum Tur: String, Codable { case claude, kabuk }
 
-    let id: String              // Claude Code --session-id; hook olaylarıyla eşleşir
+    let id: String              // Claude Code --session-id (hook olaylarıyla eşleşir) ve tmux oturum adı
+    let tur: Tur
     let proje: String?
-    let istek: String
-    let baslangic = Date.now
+    let istek: String           // Claude Code isteği; kabukta boş
+    let dizin: String
+    let baslangic: Date
     @Published var durum: Durum = .basliyor
     @Published var sonYanit: String?
     let gorunum: TerminalGorunumu
+    /// Kopan tmux istemcisini yeniden bağlarken döngüye girmemek için
+    var sonBaglanma = Date.distantPast
 
-    init(id: String, proje: String?, istek: String) {
+    init(id: String, tur: Tur, proje: String?, istek: String, dizin: String, baslangic: Date = .now) {
         self.id = id
+        self.tur = tur
         self.proje = proje
         self.istek = istek
+        self.dizin = dizin
+        self.baslangic = baslangic
         self.gorunum = TerminalGorunumu(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
     }
 
     var bitti: Bool { if case .kapandi = durum { true } else { false } }
+    var ad: String { proje ?? "Projeler" }
+    var kayit: Kayit { Kayit(id: id, tur: tur, proje: proje, istek: istek, dizin: dizin, baslangic: baslangic) }
+
+    /// Yeniden açılışta oturumu tanımak için diske yazılan bilgi
+    struct Kayit: Codable {
+        var id: String, tur: Tur, proje: String?, istek: String, dizin: String, baslangic: Date
+    }
 }
 
-/// ⌘C/⌘V menü olmadan da çalışsın diye (menü çubuğu uygulamasında ana menü görünmez)
+/// ⌘A ana menüde "Tümünü Seç" olmasa da terminalde çalışsın
 final class TerminalGorunumu: LocalProcessTerminalView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
+        guard window?.firstResponder === self,
+              event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
             return super.performKeyEquivalent(with: event)
         }
         switch event.charactersIgnoringModifiers {
@@ -39,6 +56,66 @@ final class TerminalGorunumu: LocalProcessTerminalView {
         default: return super.performKeyEquivalent(with: event)
         }
     }
+}
+
+/// MacAsistan'a ayrılmış tmux sunucusu (kendi soketi ve ayarlarıyla; kullanıcının tmux'una dokunmaz)
+enum Tmux {
+    static let yol: String? = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+    static var kurulu: Bool { yol != nil }
+    private static let soket = "macasistan"
+    private static var ayarDosyasi: URL { Paths.root.appendingPathComponent("tmux.conf") }
+
+    /// Durum çubuğu yok, önek tuşu yok (tüm tuşlar uygulamaya gider), fareyle kaydırma ve seçme,
+    /// seçilen metin OSC 52 ile macOS panosuna
+    private static let ayarlar = """
+    set -g status off
+    set -g prefix None
+    unbind C-b
+    set -g mouse on
+    set -g history-limit 50000
+    set -s escape-time 0
+    set -g default-terminal "tmux-256color"
+    set -as terminal-features ",xterm-256color:RGB:clipboard"
+    set -s set-clipboard on
+    set -g allow-rename off
+    set -g focus-events on
+    setw -g aggressive-resize on
+    """
+
+    static var temel: [String] { ["-L", soket, "-f", ayarDosyasi.path] }
+
+    static func hazirla() {
+        try? ayarlar.write(to: ayarDosyasi, atomically: true, encoding: .utf8)
+        // Sunucu önceki açılıştan sürüyorsa yeni ayarları ona da uygula
+        calistir(["source-file", ayarDosyasi.path])
+    }
+
+    /// Kısa tmux komutu; çıktıyı döndürür (hata ya da tmux yoksa nil)
+    @discardableResult
+    static func calistir(_ args: [String]) -> String? {
+        guard let yol else { return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: yol)
+        p.arguments = temel + args
+        let cikti = Pipe()
+        p.standardOutput = cikti
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let veri = cikti.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { return nil }
+        return String(decoding: veri, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static var oturumlar: Set<String> {
+        Set((calistir(["list-sessions", "-F", "#{session_name}"]) ?? "").split(separator: "\n").map(String.init))
+    }
+
+    static func oturumVar(_ id: String) -> Bool { calistir(["has-session", "-t", "=\(id)"]) != nil }
+    static func kapat(_ id: String) { calistir(["kill-session", "-t", "=\(id)"]) }
+    /// Panede şu an önde çalışan komut (ör. zsh, npm, node)
+    static func ondekiKomut(_ id: String) -> String? { calistir(["display-message", "-p", "-t", "=\(id):", "#{pane_current_command}"]) }
 }
 
 /// Uygulama içi terminal oturumlarını yönetir; Claude Code bitince/cevap verince asistana haber verir.
@@ -52,45 +129,134 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
     /// Claude Code bir cevabı bitirdiğinde (sıra kullanıcıda) ya da süreç kapandığında
     var onHaber: ((TerminalOturumu, String) -> Void)?
 
+    private var kayitDosyasi: URL { Paths.root.appendingPathComponent("terminaller.json") }
+    private static let bosKabuklar: Set<String> = ["zsh", "-zsh", "bash", "-bash", "sh", "login", "fish"]
+
+    var acikSayisi: Int { oturumlar.filter { !$0.bitti }.count }
     var calisanSayisi: Int { oturumlar.filter { $0.durum == .calisiyor || $0.durum == .basliyor }.count }
+    var seciliOturum: TerminalOturumu? { oturumlar.first { $0.id == secili } }
 
-    func baslat(dizin: URL, proje: String?, istek: String) {
-        let sid = UUID().uuidString.lowercased()
-        let o = TerminalOturumu(id: sid, proje: proje, istek: istek)
-        o.gorunum.processDelegate = self
-
-        let script = """
-        cd \(Aksiyon.tirnak(dizin.path)) || exit 1
-        printf '\\033[2mMacAsistan → Claude Code (%s)\\033[0m\\n' \(Aksiyon.tirnak(dizin.lastPathComponent))
-        claude --session-id \(sid) \(Aksiyon.tirnak(istek))
-        """
+    private var ortam: [String] {
         var env = Terminal.getEnvironmentVariables(termName: "xterm-256color")
+        env.append("COLORTERM=truecolor")
         env.append("LANG=tr_TR.UTF-8")
         env.append("HOME=\(Paths.home.path)")
         env.append("USER=\(NSUserName())")
-        env.append("PATH=\(Paths.home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
-        o.gorunum.startProcess(executable: "/bin/zsh", args: ["-l", "-c", script], environment: env)
+        env.append("PATH=\(Self.yolDegiskeni)")
+        return env
+    }
+    private static let yolDegiskeni = "\(Paths.home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+    // MARK: Başlatma
+
+    /// Claude Code işini bir proje klasöründe başlatır
+    func baslat(dizin: URL, proje: String?, istek: String) {
+        let sid = UUID().uuidString.lowercased()
+        let script = """
+        printf '\\033[2mMacAsistan → Claude Code (%s)\\033[0m\\n' \(Aksiyon.tirnak(dizin.lastPathComponent))
+        claude --session-id \(sid) \(Aksiyon.tirnak(istek))
+        """
+        ac(TerminalOturumu(id: sid, tur: .claude, proje: proje, istek: istek, dizin: dizin.path),
+           komut: ["/bin/zsh", "-l", "-c", script])
+    }
+
+    /// Bir proje klasöründe (proje nil ise Projeler'de) düz zsh açar
+    func yeniKabuk(proje: String?) {
+        var dizin = Paths.projeler
+        if let proje { dizin = Paths.projeler.appendingPathComponent(proje) }
+        if !FileManager.default.fileExists(atPath: dizin.path) { dizin = Paths.projeler }
+        ac(TerminalOturumu(id: "kabuk-" + UUID().uuidString.lowercased().prefix(8), tur: .kabuk,
+                           proje: proje, istek: "", dizin: dizin.path),
+           komut: ["/bin/zsh", "-l"])
+    }
+
+    /// ⌘T: seçili terminalin projesinde yeni kabuk
+    func yeniKabukSecilideki() { yeniKabuk(proje: seciliOturum?.proje) }
+
+    private func ac(_ o: TerminalOturumu, komut: [String]) {
+        o.gorunum.processDelegate = self
+        if let tmux = Tmux.yol {
+            o.sonBaglanma = .now
+            o.gorunum.startProcess(executable: tmux, args: Tmux.temel + [
+                "new-session", "-A", "-s", o.id, "-c", o.dizin,
+                "-e", "PATH=\(Self.yolDegiskeni)", "-e", "LANG=tr_TR.UTF-8", "-e", "COLORTERM=truecolor",
+            ] + komut, environment: ortam, currentDirectory: o.dizin)
+        } else {
+            o.gorunum.startProcess(executable: komut[0], args: Array(komut.dropFirst()), environment: ortam,
+                                   currentDirectory: o.dizin)
+        }
+        if o.tur == .kabuk { o.durum = .calisiyor }
         oturumlar.insert(o, at: 0)
         secili = o.id
+        kaydet()
         goster()
     }
 
+    /// Önceki açılıştan tmux'ta süren oturumlara yeniden bağlanır
+    func geriYukle() {
+        guard Tmux.kurulu else { return }
+        Tmux.hazirla()
+        let kayitlar = JSONDosya.oku(kayitDosyasi, [TerminalOturumu.Kayit].self) ?? []
+        let canli = Tmux.oturumlar
+        for k in kayitlar.reversed() where canli.contains(k.id) && !oturumlar.contains(where: { $0.id == k.id }) {
+            let o = TerminalOturumu(id: k.id, tur: k.tur, proje: k.proje, istek: k.istek, dizin: k.dizin, baslangic: k.baslangic)
+            o.durum = k.tur == .kabuk ? .calisiyor : .sirasende
+            o.gorunum.processDelegate = self
+            baglan(o)
+            oturumlar.insert(o, at: 0)
+        }
+        if secili == nil { secili = oturumlar.first?.id }
+        kaydet()
+    }
+
+    private func baglan(_ o: TerminalOturumu) {
+        guard let tmux = Tmux.yol else { return }
+        o.sonBaglanma = .now
+        o.gorunum.startProcess(executable: tmux, args: Tmux.temel + ["attach-session", "-t", "=\(o.id)"],
+                               environment: ortam, currentDirectory: o.dizin)
+    }
+
+    private func kaydet() {
+        JSONDosya.yaz(kayitDosyasi, oturumlar.filter { !$0.bitti }.map(\.kayit))
+    }
+
+    // MARK: Kapatma
+
     func kapat(_ o: TerminalOturumu) {
-        if !o.bitti { o.gorunum.terminate() }
+        if !o.bitti {
+            o.durum = .kapandi(nil)     // processTerminated yeniden bağlanmaya ya da haber vermeye kalkmasın
+            if Tmux.kurulu { Tmux.kapat(o.id) }
+            o.gorunum.terminate()
+        }
         oturumlar.removeAll { $0.id == o.id }
         if secili == o.id { secili = oturumlar.first?.id }
+        kaydet()
     }
+
+    func kapatSecili() { if let o = seciliOturum { kapat(o) } }
+
+    func hepsiniKapat() { for o in oturumlar { kapat(o) } }
 
     /// Bitmiş (kapanmış) oturumları listeden temizler
     func bitenleriTemizle() {
         for o in oturumlar where o.bitti { kapat(o) }
     }
 
-    /// Asistanın gördüğü kısa kimlik (session-id'nin ilk 8 karakteri)
-    static func kisaId(_ o: TerminalOturumu) -> String { String(o.id.prefix(8)) }
+    /// Oturumda yarıda kesilecek bir iş var mı (Claude Code çalışıyor ya da kabukta bir komut önde)
+    func mesgul(_ o: TerminalOturumu) -> Bool {
+        if o.bitti { return false }
+        switch o.tur {
+        case .claude: return o.durum == .calisiyor || o.durum == .basliyor
+        case .kabuk:
+            guard let k = Tmux.ondekiKomut(o.id) else { return true }
+            return !Self.bosKabuklar.contains(k)
+        }
+    }
 
-    /// Asistanın isteğiyle kapatma. Claude Code hâlâ çalışıyorsa (sıra kullanıcıda değilse) yarıda kesmez.
+    /// Asistanın gördüğü kısa kimlik (session-id'nin ilk 8 karakteri)
+    static func kisaId(_ o: TerminalOturumu) -> String { o.tur == .kabuk ? o.id : String(o.id.prefix(8)) }
+
+    /// Asistanın isteğiyle kapatma. Hâlâ iş yapan oturumu yarıda kesmez.
     /// Dönüş: sohbete yazılacak kısa not
     func asistanKapat(_ kimlik: String) -> String {
         let k = kimlik.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -98,17 +264,16 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
         guard !adaylar.isEmpty else { return "⚠️ Kapatılacak terminal bulunamadı (\(kimlik))." }
         var kapanan: [String] = [], atlanan: [String] = []
         for o in adaylar {
-            let ad = o.proje ?? "Projeler"
-            if o.durum == .calisiyor || o.durum == .basliyor {
-                atlanan.append(ad)
+            if mesgul(o) {
+                atlanan.append(o.ad)
             } else {
                 kapat(o)
-                kapanan.append(ad)
+                kapanan.append(o.ad)
             }
         }
         var notlar: [String] = []
         if !kapanan.isEmpty { notlar.append("🖥️ Terminal kapatıldı: \(kapanan.joined(separator: ", "))") }
-        if !atlanan.isEmpty { notlar.append("⏳ Claude Code hâlâ çalıştığı için kapatmadım: \(atlanan.joined(separator: ", "))") }
+        if !atlanan.isEmpty { notlar.append("⏳ Hâlâ çalıştığı için kapatmadım: \(atlanan.joined(separator: ", "))") }
         return notlar.joined(separator: "\n")
     }
 
@@ -116,14 +281,21 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
     var baglamMetni: String {
         guard !oturumlar.isEmpty else { return "yok" }
         return oturumlar.map { o in
-            let durum = switch o.durum {
-            case .basliyor, .calisiyor: "çalışıyor"
-            case .sirasende: "cevap verdi, sıra kullanıcıda"
-            case .kapandi: "kapandı"
+            let durum: String
+            switch (o.tur, o.durum) {
+            case (_, .kapandi): durum = "kapandı"
+            case (.kabuk, _):
+                let k = Tmux.ondekiKomut(o.id)
+                durum = k.map { Self.bosKabuklar.contains($0) ? "boşta" : "çalışıyor: \($0)" } ?? "açık"
+            case (.claude, .sirasende): durum = "cevap verdi, sıra kullanıcıda"
+            case (.claude, _): durum = "çalışıyor"
             }
-            return "- [\(Self.kisaId(o))] \(o.proje ?? "Projeler") · \(durum) · istek: \(o.istek.prefix(100))"
+            let ne = o.tur == .kabuk ? "kabuk (zsh)" : "Claude Code · istek: \(o.istek.prefix(100))"
+            return "- [\(Self.kisaId(o))] \(o.ad) · \(ne) · \(durum)"
         }.joined(separator: "\n")
     }
+
+    // MARK: Gösterme
 
     func goster() {
         AnaPencere.goster(.terminal)
@@ -131,7 +303,7 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
     }
 
     func odakla() {
-        guard let o = oturumlar.first(where: { $0.id == secili }) else { return }
+        guard let o = seciliOturum else { return }
         // Sekme yeni açıldıysa görünüm pencereye bir sonraki çizimde takılır
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { o.gorunum.window?.makeFirstResponder(o.gorunum) }
     }
@@ -143,7 +315,7 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
 
     /// ClaudeObserver'ın hook'lardan derlediği durumla eşitle
     func hookGuncelle(_ hook: [String: ClaudeObserver.Oturum]) {
-        for o in oturumlar where !o.bitti {
+        for o in oturumlar where o.tur == .claude && !o.bitti {
             guard let h = hook[o.id] else { continue }
             if h.calisiyor {
                 o.durum = .calisiyor
@@ -163,13 +335,20 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
 
     nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
         Task { @MainActor in
-            guard let o = self.oturumlar.first(where: { $0.gorunum === source }) else { return }
-            let kod = exitCode.map { " (çıkış kodu \($0))" } ?? ""
-            o.gorunum.feed(text: "\r\n\u{1b}[2m[Claude Code kapandı\(kod)]\u{1b}[0m\r\n")
+            guard let o = self.oturumlar.first(where: { $0.gorunum === source }), !o.bitti else { return }
+            // tmux istemcisi düştü ama oturum sürüyor: yeniden bağlan (hızlı tekrarlarda döngüye girme)
+            if Tmux.kurulu, Tmux.oturumVar(o.id), Date.now.timeIntervalSince(o.sonBaglanma) > 3 {
+                self.baglan(o)
+                return
+            }
+            let kod = exitCode.map { $0 == 0 ? "" : " (çıkış kodu \($0))" } ?? ""
+            let ne = o.tur == .kabuk ? "Kabuk" : "Claude Code"
+            o.gorunum.feed(text: "\r\n\u{1b}[2m[\(ne) kapandı\(kod)]\u{1b}[0m\r\n")
             let oncekiDurum = o.durum
             o.durum = .kapandi(exitCode)
-            // Cevap zaten haber verildiyse kapanış için ikinci kez rahatsız etme
-            if oncekiDurum != .sirasende { self.onHaber?(o, o.sonYanit ?? "") }
+            self.kaydet()
+            // Cevap zaten haber verildiyse kapanış için ikinci kez rahatsız etme; düz kabuk için haber yok
+            if o.tur == .claude, oncekiDurum != .sirasende { self.onHaber?(o, o.sonYanit ?? "") }
         }
     }
 }
@@ -182,8 +361,13 @@ struct TerminalSekmesi: View {
 
     var body: some View {
         if yonetici.oturumlar.isEmpty {
-            ContentUnavailableView("Çalışan Claude Code işi yok", systemImage: "terminal",
-                                   description: Text("Sohbette ya da bir kartta \"Aksiyon Al\" dediğinde iş burada açılır; bitince asistan sohbete haber verir."))
+            ContentUnavailableView {
+                Label("Açık terminal yok", systemImage: "terminal")
+            } description: {
+                Text("Bir projede kabuk açabilirsin. Sohbette ya da bir kartta \"Aksiyon Al\" dediğinde Claude Code işi de burada açılır; bitince asistan sohbete haber verir.")
+            } actions: {
+                YeniTerminalMenusu().fixedSize()
+            }
         } else {
             oturumListesi
         }
@@ -191,28 +375,36 @@ struct TerminalSekmesi: View {
 
     private var oturumListesi: some View {
         HStack(spacing: 0) {
-            List(selection: $yonetici.secili) {
-                ForEach(yonetici.oturumlar) { o in
-                    OturumSatiri(oturum: o) { yonetici.kapat(o) }.tag(o.id)
-                        .contextMenu {
-                            Button(o.bitti ? "Listeden kaldır" : "Durdur ve kaldır") { yonetici.kapat(o) }
-                        }
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Terminaller").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    YeniTerminalMenusu(kisa: true).fixedSize()
                 }
-            }
-            .listStyle(.sidebar)
-            .frame(width: 230)
-            .safeAreaInset(edge: .bottom) {
+                .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+
+                List(selection: $yonetici.secili) {
+                    ForEach(yonetici.oturumlar) { o in
+                        OturumSatiri(oturum: o) { yonetici.kapat(o) }.tag(o.id)
+                            .contextMenu {
+                                Button(o.bitti ? "Listeden kaldır" : "Durdur ve kaldır") { yonetici.kapat(o) }
+                            }
+                    }
+                }
+                .listStyle(.sidebar)
+
                 if yonetici.oturumlar.contains(where: \.bitti) {
                     Button("Bitenleri temizle") { yonetici.bitenleriTemizle() }
                         .buttonStyle(.borderless).controlSize(.small).padding(8)
                 }
             }
+            .frame(width: 230)
 
             Divider()
 
             VStack(spacing: 0) {
-                if let o = seciliOturum { ust(o); Divider() }
-                TerminalKapsayici(gorunum: seciliOturum?.gorunum)
+                if let o = yonetici.seciliOturum { UstSerit(oturum: o) { yonetici.kapat(o) }; Divider() }
+                TerminalKapsayici(gorunum: yonetici.seciliOturum?.gorunum)
                     .padding(6)
             }
             .background(SwiftUI.Color(nsColor: .textBackgroundColor))
@@ -220,21 +412,54 @@ struct TerminalSekmesi: View {
         .onChange(of: yonetici.secili) { _, _ in yonetici.odakla() }
         .onAppear { yonetici.odakla() }
     }
+}
 
-    private var seciliOturum: TerminalOturumu? { yonetici.oturumlar.first { $0.id == yonetici.secili } }
+/// "Yeni terminal" menüsü: Projeler klasörü ya da bir proje
+struct YeniTerminalMenusu: View {
+    var kisa = false
+    @State private var projeler: [String] = []
 
-    /// Seçili terminalin üst şeridi: ne çalışıyor + kapatma
-    private func ust(_ o: TerminalOturumu) -> some View {
+    var body: some View {
+        Menu {
+            Button("Projeler klasörü") { TerminalYonetici.shared.yeniKabuk(proje: nil) }
+            if !projeler.isEmpty {
+                Divider()
+                ForEach(projeler, id: \.self) { p in Button(p) { TerminalYonetici.shared.yeniKabuk(proje: p) } }
+            }
+        } label: {
+            if kisa { Image(systemName: "plus") } else { Label("Yeni terminal", systemImage: "plus") }
+        }
+        .menuStyle(.borderlessButton)
+        .help("Bir proje klasöründe yeni kabuk aç (⌘T: seçili terminalin projesinde)")
+        .onAppear { projeler = Self.projeAdlari() }
+    }
+
+    static func projeAdlari() -> [String] {
+        let icerik = (try? FileManager.default.contentsOfDirectory(at: Paths.projeler, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        return icerik.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .map(\.lastPathComponent)
+            .filter { !$0.hasPrefix(".") }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+}
+
+/// Seçili terminalin üst şeridi: ne çalışıyor + kapatma
+private struct UstSerit: View {
+    @ObservedObject var oturum: TerminalOturumu
+    let kapat: () -> Void
+
+    var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "terminal").foregroundStyle(.secondary)
-            Text(o.proje ?? "Projeler").font(.callout.weight(.semibold))
-            Text(o.istek).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            Image(systemName: oturum.tur == .kabuk ? "apple.terminal" : "terminal").foregroundStyle(.secondary)
+            Text(oturum.ad).font(.callout.weight(.semibold))
+            Text(oturum.tur == .kabuk ? oturum.dizin.replacingOccurrences(of: Paths.home.path, with: "~") : oturum.istek)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             Spacer()
-            Button(role: o.bitti ? nil : .destructive) { yonetici.kapat(o) } label: {
-                Label(o.bitti ? "Kapat" : "Durdur ve kapat", systemImage: "xmark.circle")
+            Button(role: oturum.bitti ? nil : .destructive, action: kapat) {
+                Label(oturum.bitti ? "Kapat" : "Durdur ve kapat", systemImage: "xmark.circle")
             }
             .controlSize(.small)
-            .help(o.bitti ? "Bu terminali listeden kaldırır" : "Claude Code'u sonlandırır ve terminali kapatır")
+            .help(oturum.bitti ? "Bu terminali listeden kaldırır" : "İçinde çalışanı sonlandırır ve terminali kapatır")
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
     }
@@ -249,7 +474,7 @@ private struct OturumSatiri: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 Image(systemName: ikon.0).foregroundStyle(ikon.1)
-                Text(oturum.proje ?? "Projeler").font(.callout.weight(.semibold)).lineLimit(1)
+                Text(oturum.ad).font(.callout.weight(.semibold)).lineLimit(1)
                 Spacer()
                 if uzerinde {
                     Button(action: kapat) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
@@ -259,7 +484,9 @@ private struct OturumSatiri: View {
                     Text(oturum.baslangic, style: .time).font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            Text(oturum.istek).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            if oturum.tur == .claude {
+                Text(oturum.istek).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
             Text(durumMetni).font(.caption2).foregroundStyle(ikon.1)
         }
         .padding(.vertical, 3)
@@ -268,19 +495,21 @@ private struct OturumSatiri: View {
     }
 
     private var ikon: (String, SwiftUI.Color) {
-        switch oturum.durum {
-        case .basliyor, .calisiyor: ("terminal.fill", .orange)
-        case .sirasende: ("checkmark.bubble.fill", .green)
-        case .kapandi(let k): (k == 0 || k == nil ? "checkmark.circle" : "xmark.octagon", k == 0 || k == nil ? .secondary : .red)
+        switch (oturum.tur, oturum.durum) {
+        case (_, .kapandi(let k)): (k == 0 || k == nil ? "checkmark.circle" : "xmark.octagon", k == 0 || k == nil ? .secondary : .red)
+        case (.kabuk, _): ("apple.terminal", .blue)
+        case (.claude, .sirasende): ("checkmark.bubble.fill", .green)
+        case (.claude, _): ("terminal.fill", .orange)
         }
     }
 
     private var durumMetni: String {
-        switch oturum.durum {
-        case .basliyor: "başlıyor…"
-        case .calisiyor: "çalışıyor…"
-        case .sirasende: "cevap verdi · sıra sende"
-        case .kapandi: "kapandı"
+        switch (oturum.tur, oturum.durum) {
+        case (_, .kapandi): "kapandı"
+        case (.kabuk, _): "kabuk · açık"
+        case (.claude, .basliyor): "Claude Code · başlıyor…"
+        case (.claude, .calisiyor): "Claude Code · çalışıyor…"
+        case (.claude, .sirasende): "Claude Code · sıra sende"
         }
     }
 }

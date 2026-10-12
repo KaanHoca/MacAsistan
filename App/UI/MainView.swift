@@ -16,9 +16,11 @@ struct MainView: View {
                                 .padding(.horizontal, 6).padding(.vertical, 1)
                                 .background(.orange.opacity(0.25), in: Capsule())
                         }
-                        if s == .terminal, terminal.calisanSayisi > 0 {
-                            Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.orange)
-                                .help("\(terminal.calisanSayisi) Claude Code işi çalışıyor")
+                        if s == .terminal, terminal.acikSayisi > 0 {
+                            Text("\(terminal.acikSayisi)").font(.caption.bold())
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background((terminal.calisanSayisi > 0 ? SwiftUI.Color.orange : .secondary).opacity(0.25), in: Capsule())
+                                .help("\(terminal.acikSayisi) terminal açık")
                         }
                         if s == .gorevler, !state.acikGorevler.isEmpty {
                             Text("\(state.acikGorevler.count)").font(.caption).foregroundStyle(.secondary)

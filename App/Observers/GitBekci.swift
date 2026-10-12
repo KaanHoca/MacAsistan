@@ -27,7 +27,7 @@ enum GitBekci {
         p.arguments = ["-C", dizin.path] + args
         let out = Pipe()
         p.standardOutput = out
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return nil }
         let veri = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
@@ -53,7 +53,7 @@ enum GitBekci {
                        "-prune", "-o", "-type", "f", "-mtime", "-\(gun)", "-print", "-quit"]
         let out = Pipe()
         p.standardOutput = out
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return false }
         let veri = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()

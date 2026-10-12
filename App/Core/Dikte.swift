@@ -53,6 +53,12 @@ final class Dikte: ObservableObject {
 
         let giris = motor.inputNode
         let bicim = giris.outputFormat(forBus: 0)
+        // Mikrofon yoksa (ör. Mac mini, çıkarılmış USB mikrofon) biçim 0 Hz/0 kanal olur; installTap çöker
+        guard bicim.channelCount > 0, bicim.sampleRate > 0 else {
+            self.istek = nil
+            hata = "Kullanılabilir mikrofon bulunamadı."
+            return
+        }
         giris.removeTap(onBus: 0)
         giris.installTap(onBus: 0, bufferSize: 1024, format: bicim) { tampon, _ in
             istek.append(tampon)

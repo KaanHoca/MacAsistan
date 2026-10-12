@@ -79,14 +79,26 @@ enum ClaudeRunner {
                     izleyici?(false, error.localizedDescription)
                     cont.resume(throwing: error); return
                 }
-                girdi.fileHandleForWriting.write(istek.data(using: .utf8)!)
-                try? girdi.fileHandleForWriting.close()
+                // İstek 64 KB'ı aşabilir: ayrı kuyrukta yaz ki claude erken kapanırsa (SIGPIPE yok sayılıyor)
+                // ya da stdout dolarsa iki taraf birbirini beklemesin
+                DispatchQueue.global().async {
+                    try? girdi.fileHandleForWriting.write(contentsOf: Data(istek.utf8))
+                    try? girdi.fileHandleForWriting.close()
+                }
+                let hataTampon = VeriTamponu()
+                let hataGrubu = DispatchGroup()
+                hataGrubu.enter()
+                DispatchQueue.global().async {
+                    hataTampon.veri = hata.fileHandleForReading.readDataToEndOfFile()
+                    hataGrubu.leave()
+                }
 
                 let bekci = DispatchWorkItem { if p.isRunning { p.terminate() } }
                 DispatchQueue.global().asyncAfter(deadline: .now() + zamanAsimi, execute: bekci)
                 // Boru dolmasın diye çıktıyı süreç bitmeden oku
                 let veri = cikti.fileHandleForReading.readDataToEndOfFile()
-                let hataVeri = hata.fileHandleForReading.readDataToEndOfFile()
+                hataGrubu.wait()
+                let hataVeri = hataTampon.veri
                 p.waitUntilExit()
                 bekci.cancel()
 
@@ -108,3 +120,6 @@ enum ClaudeRunner {
         }
     }
 }
+
+/// Arka plan kuyruğunda okunan veriyi taşır (yazma bitmeden okunmaz: DispatchGroup ile beklenir)
+private final class VeriTamponu: @unchecked Sendable { var veri = Data() }

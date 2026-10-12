@@ -16,6 +16,7 @@ final class EventStore {
           ts REAL NOT NULL, kaynak TEXT NOT NULL, tur TEXT NOT NULL,
           proje TEXT, uygulama TEXT, baslik TEXT, detay TEXT, sure REAL);
         CREATE INDEX IF NOT EXISTS olaylar_ts ON olaylar(ts);
+        CREATE INDEX IF NOT EXISTS olaylar_proje_ts ON olaylar(proje, ts);
         """)
     }
 
@@ -124,13 +125,24 @@ final class EventStore {
     /// Bugün projelere göre odak süresi (dakika), çoktan aza.
     func bugunProjeSureleri() -> [(String, Int)] {
         let basla = Calendar.current.startOfDay(for: .now)
-        var toplam: [String: Double] = [:]
-        for o in olaylar(since: basla, limit: 20000) where o.tur == "odak" {
-            guard let p = o.proje, let s = o.sure else { continue }
-            toplam[p, default: 0] += s
+        // Binlerce satırı belleğe çekmek yerine toplamı SQLite'a yaptır (ana thread'den sık çağrılıyor)
+        return q.sync {
+            var sonuc: [(String, Int)] = []
+            var st: OpaquePointer?
+            let sql = """
+            SELECT proje, SUM(sure) FROM olaylar
+            WHERE tur = 'odak' AND ts >= ? AND proje IS NOT NULL AND sure IS NOT NULL
+            GROUP BY proje ORDER BY 2 DESC
+            """
+            guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
+            sqlite3_bind_double(st, 1, basla.timeIntervalSince1970)
+            while sqlite3_step(st) == SQLITE_ROW {
+                guard let c = sqlite3_column_text(st, 0) else { continue }
+                let dk = Int(sqlite3_column_double(st, 1) / 60)
+                if dk > 0 { sonuc.append((String(cString: c), dk)) }
+            }
+            sqlite3_finalize(st)
+            return sonuc
         }
-        return toplam.map { ($0.key, Int($0.value / 60)) }
-            .filter { $0.1 > 0 }
-            .sorted { $0.1 > $1.1 }
     }
 }

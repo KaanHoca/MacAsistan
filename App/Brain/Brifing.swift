@@ -18,7 +18,7 @@ enum Brifing {
         p.arguments = [Paths.projeDurumuBetigi.path, proje]
         let out = Pipe()
         p.standardOutput = out
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return "(okunamadı)" }
         let veri = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()

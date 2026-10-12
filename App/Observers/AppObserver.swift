@@ -52,6 +52,8 @@ final class AppObserver {
     private func pencereBasligi(pid: pid_t) -> String {
         guard AXIsProcessTrusted() else { return "" }
         let app = AXUIElementCreateApplication(pid)
+        // Öndeki uygulama donmuşsa (ör. Xcode indekslerken) varsayılan ~6 sn beklemeyle bizi de dondurmasın
+        AXUIElementSetMessagingTimeout(app, 0.25)
         var pencere: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &pencere) == .success,
               let p = pencere else { return "" }

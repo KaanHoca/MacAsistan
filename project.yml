@@ -30,7 +30,8 @@ targets:
       properties:
         CFBundleName: MacAsistan
         CFBundleDisplayName: MacAsistan
-        LSUIElement: true
+        LSUIElement: false
+        LSApplicationCategoryType: public.app-category.productivity
         LSMinimumSystemVersion: "14.0"
         NSMicrophoneUsageDescription: MacAsistan, konuşarak yazabilmen (dikte) için mikrofonu yalnız mikrofon butonuna bastığında kullanır.
         NSSpeechRecognitionUsageDescription: MacAsistan, söylediklerini Türkçe yazıya çevirmek için konuşma tanımayı kullanır. Mümkünse tanıma cihaz üzerinde yapılır.

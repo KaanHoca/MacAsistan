@@ -102,7 +102,9 @@ final class AppState: ObservableObject {
         }
         arsiviYukle()
         // Önceki açılışta özetlenemeden kalanları özetle
-        for a in arsiv where a.ozet == nil { ozetle(a) }
+        // Tek tek ve açılış başına en fazla 5 (her biri ayrı bir claude süreci)
+        let ozetsizler = Array(arsiv.filter { $0.ozet == nil }.prefix(5))
+        if !ozetsizler.isEmpty { Task { for a in ozetsizler { await ozetleCalistir(a) } } }
         sonDusunme = ud.object(forKey: "sonDusunme") as? Date
         duraklatBitis = (ud.object(forKey: "duraklatBitis") as? Date).flatMap { $0 > .now ? $0 : nil }
         sonBasariliBeyin = ud.object(forKey: "sonBasariliBeyin") as? Date
@@ -882,6 +884,15 @@ final class AppState: ObservableObject {
         kaydet(Olay(kaynak: .asistan, tur: "aksiyon", proje: a.proje, baslik: String(a.istek.prefix(120)), detay: a.istek))
     }
 
+    /// Önceki çalışmada MacAsistan çöktüyse sohbete kısa not
+    func cokmeBildir(_ ozetler: [String]) {
+        guard !ozetler.isEmpty else { return }
+        let metin = "⚠️ **MacAsistan önceki çalışmasında çöktü.**\n" + ozetler.joined(separator: "\n\n")
+            + "\n\nAyrıntılar \(CokmeBekcisi.klasor.path.replacingOccurrences(of: Paths.home.path, with: "~")) klasöründe."
+        sohbet.append(SohbetMesaji(rol: .asistan, metin: metin))
+        sohbetiKaydet()
+    }
+
     /// Uygulama içi terminaldeki Claude Code cevap verdi ya da kapandı: sohbete yaz, bakmıyorsan bildir
     private func terminalHaberi(_ o: TerminalOturumu, yanit: String) {
         let yer = o.proje ?? "Projeler"
@@ -999,22 +1010,24 @@ final class AppState: ObservableObject {
     }
 
     private func ozetle(_ a: ArsivSohbet) {
+        Task { await ozetleCalistir(a) }
+    }
+
+    private func ozetleCalistir(_ a: ArsivSohbet) async {
         let istek = Brain.sohbetOzetIstemi(a.mesajlar)
         let model = ayarlar.dusunmeModeli
-        Task { @MainActor in
-            guard let s = try? await ClaudeRunner.calistir(istek: istek, sistem: Brain.kisilik, model: model,
-                                                           sema: Brain.sohbetOzetSemasi, zamanAsimi: 180),
-                  let j = s.yapisal,
-                  var guncel = JSONDosya.oku(a.url, ArsivSohbet.self) else { return }
-            let baslik = (j["baslik"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let ozet = (j["ozet"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !baslik.isEmpty { guncel.baslik = baslik }
-            guncel.ozet = ozet.isEmpty ? "(özet yok)" : ozet
-            JSONDosya.yaz(a.url, guncel)
-            if !ozet.isEmpty { Memory.gunlugeEkle("**Sohbet — \(guncel.baslik):** \(ozet)") }
-            Memory.ogrenilenEkle(j["ogrenilenler"] as? [String] ?? [])
-            arsiviYukle()
-        }
+        guard let s = try? await ClaudeRunner.calistir(istek: istek, sistem: Brain.kisilik, model: model,
+                                                       sema: Brain.sohbetOzetSemasi, zamanAsimi: 180),
+              let j = s.yapisal,
+              var guncel = JSONDosya.oku(a.url, ArsivSohbet.self) else { return }
+        let baslik = (j["baslik"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let ozet = (j["ozet"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !baslik.isEmpty { guncel.baslik = baslik }
+        guncel.ozet = ozet.isEmpty ? "(özet yok)" : ozet
+        JSONDosya.yaz(a.url, guncel)
+        if !ozet.isEmpty { Memory.gunlugeEkle("**Sohbet — \(guncel.baslik):** \(ozet)") }
+        Memory.ogrenilenEkle(j["ogrenilenler"] as? [String] ?? [])
+        arsiviYukle()
     }
 
     /// Arşivdeki bir sohbeti yeniden açar; mevcut sohbet varsa önce o arşivlenir.
