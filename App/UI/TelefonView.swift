@@ -57,6 +57,10 @@ struct TelefonView: View {
                         }
                     }
                 }
+                if telefon.kuyruktaki > 0 {
+                    Label("\(telefon.kuyruktaki) bildirim internet gelince gönderilecek", systemImage: "tray.full")
+                        .font(.caption).foregroundStyle(.orange)
+                }
                 if let h = telefon.sonHata {
                     Text(h).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }

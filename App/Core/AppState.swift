@@ -144,6 +144,11 @@ final class AppState: ObservableObject {
         }
         TerminalYonetici.shared.onHaber = { [weak self] o, yanit in self?.terminalHaberi(o, yanit: yanit) }
         TerminalYonetici.shared.onSoru = { [weak self] o, s in self?.terminalSorusuGeldi(o, s) }
+        TerminalYonetici.shared.onKayip = { [weak self] n in
+            guard let self else { return }
+            self.sohbet.append(SohbetMesaji(rol: .asistan, metin: "🔌 **\(n) terminal kapanmış** (Mac yeniden başlamış ya da tmux kapanmış). Terminal sekmesindeki \"Yeniden başlatmada kapananlar\" listesinden Claude Code konuşmalarını kaldıkları yerden sürdürebilirsin."))
+            self.sohbetiKaydet()
+        }
         claudeObs.onBildirim = { sid, tur, mesaj in TerminalYonetici.shared.bildirimGeldi(oturum: sid, tur: tur, mesaj: mesaj) }
         mailObs.onOlay = { [weak self] o in Task { @MainActor in self?.kaydet(o) } }
         mailObs.onDurum = { [weak self] m, h in
@@ -377,7 +382,8 @@ final class AppState: ObservableObject {
             icerik.body = g.baslik
             icerik.sound = .default
             icerik.userInfo = ["sekme": Sekme.gorevler.rawValue]
-            Bildirim.gonder(icerik, id: g.id.uuidString)
+            // Telefon saatli işleri kendi yerel bildirimi olarak kurar; ikinci kez push etme
+            Bildirim.gonder(icerik, id: g.id.uuidString, telefona: false)
             gorevler[i].bildirildi = Tarih.bugun
             degisti = true
         }

@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Security
+import UserNotifications
 
 /// Mac'teki MacAsistan'a Tailscale üzerinden WebSocket bağlantısı.
 @MainActor
@@ -13,6 +14,13 @@ final class Baglanti: ObservableObject {
     @Published private(set) var veri: UzakDurum?
     @Published private(set) var esleme: EslemeBilgisi?
     @Published var uyari: String?
+    /// Mac'ten en son mesaj alınan an (bağlantı koptuğunda "en son ne zaman görüldü")
+    @Published private(set) var sonGorulme: Date? = UserDefaults.standard.object(forKey: "sonGorulme") as? Date
+    /// Cevabı alınamadığı için bağlantı gelince aynı kimlikle yeniden gönderilecek istekler
+    @Published private(set) var gidenler: [UzakIstek] = []
+    private var gidenZamani: [String: Date] = [:]
+    private var gidenlerGonderiliyor = false
+    private var yoklama: Task<Void, Never>?
 
     private var gorev: URLSessionWebSocketTask?
     private var apnsToken: String?
@@ -64,10 +72,30 @@ final class Baglanti: ObservableObject {
         gonder(UzakIstek(tip: .merhaba, token: b.token, cihaz: UIDevice.current.name))
         if let apnsToken { gonder(Self.apnsIstegi(apnsToken)) }
         dinle(g)
+        // Kopan bağlantıyı WebSocket kendiliğinden fark etmez: 20 sn'de bir yokla
+        yoklama?.cancel()
+        yoklama = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard let self, self.gorev === g else { return }
+                g.sendPing { hata in
+                    guard hata != nil else { return }
+                    Task { @MainActor in
+                        guard self.gorev === g else { return }
+                        g.cancel()
+                        self.gorev = nil
+                        self.bekleyenleriBosalt()
+                        self.durum = .kopuk("Mac'le bağlantı koptu")
+                        self.yenidenDene()
+                    }
+                }
+            }
+        }
     }
 
     func kes() {
         aktif = false
+        yoklama?.cancel()
         gorev?.cancel(with: .goingAway, reason: nil)
         gorev = nil
         bekleyenleriBosalt()
@@ -108,10 +136,17 @@ final class Baglanti: ObservableObject {
 
     private func isle(_ d: Data) {
         guard let y = try? JSONDecoder().decode(UzakYanit.self, from: d) else { return }
+        sonGorulme = .now
+        UserDefaults.standard.set(sonGorulme, forKey: "sonGorulme")
         if y.tip == .durum, let v = y.durum {
+            if veri?.gorevler != v.gorevler || veri?.bugun != v.bugun {
+                HatirlatmaPlani.guncelle(v.gorevler, bugun: v.bugun)
+            }
             veri = v
+            let yeniBaglandi = durum != .bagli
             durum = .bagli
             deneme = 0
+            if yeniBaglandi { Task { await gidenleriGonder() } }
         }
         // Beklenen bir isteğin cevabıysa ona ilet; değilse hata kullanıcıya gösterilir
         if let id = y.istekId, let devam = bekleyenler.removeValue(forKey: id) {
@@ -150,19 +185,59 @@ final class Baglanti: ObservableObject {
         g.send(.string(s)) { _ in }
     }
 
-    /// Cevabı beklenmeyen istek (hata gelirse uyarı olarak gösterilir)
-    func yap(_ i: UzakIstek) {
+    /// Eylem isteği. Mac'ten cevap gelmezse (bağlantı koptu, zaman aşımı) bağlantı kurulunca aynı kimlikle
+    /// yeniden gönderilir; Mac aynı kimliği ikinci kez yürütmez. `tekrarla: false` olanlar (terminale tuş/yazı)
+    /// geç gidince zarar verebileceği için yeniden denenmez, kullanıcıya söylenir.
+    func yap(_ i: UzakIstek, tekrarla: Bool = true) {
         var i = i
-        i.istekId = nil
-        gonder(i)
+        let id = UUID().uuidString
+        i.istekId = id
+        Task { await garantili(i, tekrarla: tekrarla) }
+    }
+
+    private func garantili(_ i: UzakIstek, tekrarla: Bool) async {
+        guard let id = i.istekId else { return }
+        if let y = await kimlikleSor(i) {
+            gidenler.removeAll { $0.istekId == id }
+            gidenZamani[id] = nil
+            if y.tip == .hata { uyari = y.mesaj }
+            return
+        }
+        if tekrarla {
+            if !gidenler.contains(where: { $0.istekId == id }) {
+                gidenler.append(i)
+                gidenZamani[id] = .now
+            }
+        } else {
+            uyari = "Gönderilemedi: Mac'e ulaşılamıyor. Bağlantı gelince tekrar dene."
+        }
+    }
+
+    /// Bekleyenleri sırayla yeniden gönderir; 10 dakikadan eskiler artık anlamsız, atılır ve söylenir
+    private func gidenleriGonder() async {
+        guard !gidenlerGonderiliyor, !gidenler.isEmpty else { return }
+        gidenlerGonderiliyor = true
+        defer { gidenlerGonderiliyor = false }
+        let eskiler = gidenler.filter { Date.now.timeIntervalSince(gidenZamani[$0.istekId ?? ""] ?? .now) > 600 }
+        if !eskiler.isEmpty {
+            gidenler.removeAll { g in eskiler.contains { $0.istekId == g.istekId } }
+            uyari = "\(eskiler.count) istek 10 dakika içinde Mac'e ulaştırılamadı ve iptal edildi."
+        }
+        for i in gidenler {
+            guard durum == .bagli else { return }
+            await garantili(i, tekrarla: true)
+        }
     }
 
     /// Cevabı beklenen istek; bağlantı yoksa ya da 10 sn'de cevap gelmezse nil
     func sor(_ i: UzakIstek) async -> UzakYanit? {
-        guard durum == .bagli else { return nil }
         var i = i
-        let id = UUID().uuidString
-        i.istekId = id
+        i.istekId = UUID().uuidString
+        return await kimlikleSor(i)
+    }
+
+    private func kimlikleSor(_ i: UzakIstek) async -> UzakYanit? {
+        guard durum == .bagli, let id = i.istekId else { return nil }
         return await withCheckedContinuation { devam in
             bekleyenler[id] = devam
             gonder(i)
@@ -264,4 +339,60 @@ enum Anahtarlik {
     }
 
     static func sil() { SecItemDelete(sorgu as CFDictionary) }
+}
+
+/// Saatli yapılacakları telefonun kendi yerel bildirimi olarak kurar: Mac uyusa, kapansa ya da internet
+/// gitse bile hatırlatma tam zamanında gelir. Mac'ten her güncel liste geldiğinde baştan kurulur.
+enum HatirlatmaPlani {
+    private static let onEk = "gorev-"
+
+    static func guncelle(_ gorevler: [Gorev], bugun: String) {
+        let takvim = Calendar.current
+        let gunBicimi = DateFormatter()
+        gunBicimi.dateFormat = "yyyy-MM-dd"
+        gunBicimi.locale = Locale(identifier: "en_US_POSIX")
+        let bugunTarih = gunBicimi.date(from: bugun) ?? takvim.startOfDay(for: .now)
+
+        var istekler: [UNNotificationRequest] = []
+        for g in gorevler {
+            guard let saat = g.saat, let (sa, dk) = cozSaat(saat) else { continue }
+            let gunler: [Date]
+            if g.tekrar == "gunluk" || g.tarih == nil {
+                // Mac'te tarihsiz saatli iş de bitene kadar her gün hatırlatılır
+                if g.tekrar != "gunluk" && g.tamam { continue }
+                gunler = (0..<7).compactMap { takvim.date(byAdding: .day, value: $0, to: bugunTarih) }
+                    .filter { !($0 == bugunTarih && g.tamam(bugun: bugun)) }
+            } else {
+                guard !g.tamam, let t = g.tarih.flatMap(gunBicimi.date(from:)) else { continue }
+                gunler = [t]
+            }
+            for gun in gunler {
+                var b = takvim.dateComponents([.year, .month, .day], from: gun)
+                b.hour = sa; b.minute = dk
+                guard let an = takvim.date(from: b), an > .now else { continue }
+                let icerik = UNMutableNotificationContent()
+                icerik.title = "Hatırlatma"
+                icerik.body = g.baslik
+                icerik.sound = .default
+                icerik.threadIdentifier = "hatirlatma"
+                istekler.append(UNNotificationRequest(identifier: "\(onEk)\(g.id.uuidString)-\(gunBicimi.string(from: gun))",
+                                                      content: icerik,
+                                                      trigger: UNCalendarNotificationTrigger(dateMatching: b, repeats: false)))
+            }
+        }
+        // iOS bir uygulama için en fazla 64 bekleyen bildirim tutar; en yakınlar öncelikli
+        istekler.sort { ($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() ?? .distantFuture
+                        < ($1.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() ?? .distantFuture }
+        let merkez = UNUserNotificationCenter.current()
+        merkez.getPendingNotificationRequests { bekleyen in
+            merkez.removePendingNotificationRequests(withIdentifiers: bekleyen.map(\.identifier).filter { $0.hasPrefix(onEk) })
+            for i in istekler.prefix(50) { merkez.add(i) }
+        }
+    }
+
+    private static func cozSaat(_ s: String) -> (Int, Int)? {
+        let p = s.split(separator: ":").compactMap { Int($0) }
+        guard p.count == 2, (0..<24).contains(p[0]), (0..<60).contains(p[1]) else { return nil }
+        return (p[0], p[1])
+    }
 }

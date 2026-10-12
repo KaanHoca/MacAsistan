@@ -48,19 +48,35 @@ struct DurumSeridi: View {
     @EnvironmentObject var baglanti: Baglanti
 
     var body: some View {
-        switch baglanti.durum {
-        case .bagli, .eslenmedi: EmptyView()
-        case .baglaniyor:
-            Label("Mac'e bağlanıyor…", systemImage: "antenna.radiowaves.left.and.right")
-                .font(.caption).frame(maxWidth: .infinity).padding(6).background(.yellow.opacity(0.25))
-        case .kopuk(let neden):
-            Button { baglanti.kes(); baglanti.baglan() } label: {
-                Label(neden + " · Dokun: yeniden dene", systemImage: "wifi.exclamationmark")
+        VStack(spacing: 0) {
+            switch baglanti.durum {
+            case .bagli, .eslenmedi: EmptyView()
+            case .baglaniyor:
+                Label("Mac'e bağlanıyor…", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.caption).frame(maxWidth: .infinity).padding(6).background(.yellow.opacity(0.25))
+            case .kopuk(let neden):
+                Button { baglanti.kes(); baglanti.baglan() } label: {
+                    VStack(spacing: 2) {
+                        Label(neden, systemImage: "wifi.exclamationmark")
+                        Text(sonGorulmeMetni + " · Dokun: yeniden dene").foregroundStyle(.secondary)
+                    }
                     .font(.caption).frame(maxWidth: .infinity).padding(6)
+                }
+                .buttonStyle(.plain)
+                .background(.red.opacity(0.18))
             }
-            .buttonStyle(.plain)
-            .background(.red.opacity(0.18))
+            if !baglanti.gidenler.isEmpty {
+                Label("\(baglanti.gidenler.count) işlem Mac'e ulaşınca gönderilecek", systemImage: "tray.and.arrow.up")
+                    .font(.caption).frame(maxWidth: .infinity).padding(5).background(.orange.opacity(0.2))
+            }
         }
+    }
+
+    private var sonGorulmeMetni: String {
+        guard let s = baglanti.sonGorulme else { return "Mac henüz hiç görülmedi" }
+        let gecen = Date.now.timeIntervalSince(s)
+        if gecen < 90 { return "Mac az önce görüldü" }
+        return "Mac en son \(MTarih.gunSaat(s))'de görüldü (uykuda, kapalı ya da çevrimdışı olabilir)"
     }
 }
 

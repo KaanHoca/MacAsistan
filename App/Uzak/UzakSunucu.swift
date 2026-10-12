@@ -20,6 +20,9 @@ final class UzakSunucu {
     private var izleme: Set<AnyCancellable> = []
     private var sonGonderilen: Data?
     private var hataliDenemeler: [Date] = []
+    /// Telefon cevap alamayınca aynı istekId ile yeniden gönderir; ikinci kez yürütme, ilk cevabı yinele
+    private var islenenler: [String] = []
+    private var cevaplar: [String: Data] = [:]
 
     var calisiyor: Bool { dinleyici != nil }
 
@@ -100,6 +103,8 @@ final class UzakSunucu {
 
     private func gonder(_ y: UzakYanit, _ i: Istemci) {
         guard let veri = try? JSONEncoder().encode(y) else { return }
+        // İsteğin cevabını sakla: telefon kaçırıp yeniden sorarsa aynısı gider (veri cevapları büyük olabilir, saklama)
+        if let id = y.istekId, y.tip == .tamam || y.tip == .hata { cevaplar[id] = veri }
         gonder(veri, i)
     }
 
@@ -120,6 +125,17 @@ final class UzakSunucu {
         }
         let id = istek.istekId
         func tamam() { gonder(UzakYanit(tip: .tamam, istekId: id), i) }
+        if let id, istek.tip != .merhaba {
+            if islenenler.contains(id) {
+                if let c = cevaplar[id] { gonder(c, i) } else { tamam() }
+                return
+            }
+            islenenler.append(id)
+            if islenenler.count > 500 {
+                for eski in islenenler.prefix(100) { cevaplar[eski] = nil }
+                islenenler.removeFirst(100)
+            }
+        }
         func hata(_ m: String) { gonder(UzakYanit(tip: .hata, istekId: id, mesaj: m), i) }
         func veriGonder(metin: String? = nil, metin2: String? = nil, liste: [String]? = nil, mesajlar: [SohbetMesaji]? = nil) {
             gonder(UzakYanit(tip: .veri, istekId: id, metin: metin, metin2: metin2, liste: liste, mesajlar: mesajlar), i)
@@ -241,6 +257,12 @@ final class UzakSunucu {
         case .yeniKabuk:
             let o = t.yeniKabuk(proje: istek.proje)
             gonder(UzakYanit(tip: .veri, istekId: id, metin: o.id), i)
+        case .terminalDevam:
+            guard let k = t.kayiplar.first(where: { $0.id == istek.terminalId }) else { return hata("Oturum bulunamadı") }
+            t.devamEt(k); tamam()
+        case .terminalUnut:
+            guard let k = t.kayiplar.first(where: { $0.id == istek.terminalId }) else { return hata("Oturum bulunamadı") }
+            t.unut(k); tamam()
         case .projeler:
             veriGonder(liste: YeniTerminalMenusu.projeAdlari())
 
@@ -316,6 +338,8 @@ final class UzakSunucu {
                 }
                 return UzakTerminal(id: o.id, ad: o.ad, kabuk: o.tur == .kabuk, durum: durum, istek: o.istek)
             },
+            kayipTerminaller: t.kayiplar.map { UzakTerminal(id: $0.id, ad: $0.proje ?? "Projeler", kabuk: $0.tur == .kabuk,
+                                                            durum: "kapandı", istek: $0.istek) },
             kartlar: s.kartlar.filter { $0.durum == .bekliyor } + gecmis,
             kartBekliyor: Array(s.kartBekliyor),
             bekleyenKart: s.bekleyenKartlar.count,

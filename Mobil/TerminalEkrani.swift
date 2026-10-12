@@ -7,21 +7,45 @@ struct TerminalEkrani: View {
     @State private var acilan: String?
 
     private var terminaller: [UzakTerminal] { baglanti.veri?.terminaller ?? [] }
+    private var kayiplar: [UzakTerminal] { baglanti.veri?.kayipTerminaller ?? [] }
 
     var body: some View {
         NavigationStack {
             List {
+                if !kayiplar.isEmpty {
+                    Section {
+                        ForEach(kayiplar) { k in
+                            HStack {
+                                Image(systemName: k.kabuk ? "apple.terminal" : "terminal").foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(k.ad).font(.headline)
+                                    if !k.istek.isEmpty { Text(k.istek).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                                }
+                                Spacer()
+                                Button(k.kabuk ? "Yeniden aç" : "Devam et") {
+                                    baglanti.yap(UzakIstek(tip: .terminalDevam, terminalId: k.id))
+                                }
+                                .buttonStyle(.bordered).controlSize(.small)
+                            }
+                            .swipeActions {
+                                Button("Unut", role: .destructive) { baglanti.yap(UzakIstek(tip: .terminalUnut, terminalId: k.id)) }
+                            }
+                        }
+                    } header: { Text("Yeniden başlatmada kapananlar") } footer: {
+                        Text("Claude Code konuşması kaldığı yerden sürdürülür.")
+                    }
+                }
                 ForEach(terminaller) { t in
                     NavigationLink(value: t.id) { satir(t) }
                         .swipeActions {
                             Button(t.durum == "kapandı" ? "Kaldır" : "Kapat", role: .destructive) {
-                                baglanti.yap(UzakIstek(tip: .terminalKapat, terminalId: t.id))
+                                baglanti.yap(UzakIstek(tip: .terminalKapat, terminalId: t.id), tekrarla: false)
                             }
                         }
                 }
             }
             .overlay {
-                if terminaller.isEmpty {
+                if terminaller.isEmpty && kayiplar.isEmpty {
                     ContentUnavailableView("Açık terminal yok", systemImage: "terminal",
                                            description: Text("Sağ üstteki + ile bir projede kabuk açabilirsin. Sohbette \"Aksiyon Al\" dediğinde Claude Code işi de burada görünür."))
                 }
@@ -129,7 +153,7 @@ struct TerminalDetay: View {
                 Button {
                     let m = metin.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !m.isEmpty else { return }
-                    baglanti.yap(UzakIstek(tip: .terminalYaz, metin: m, terminalId: id))
+                    baglanti.yap(UzakIstek(tip: .terminalYaz, metin: m, terminalId: id), tekrarla: false)
                     metin = ""
                 } label: { Image(systemName: "return").font(.title3) }
                 .buttonStyle(.borderedProminent)
@@ -146,7 +170,7 @@ struct TerminalDetay: View {
         }
         .confirmationDialog("Terminal kapatılsın mı?", isPresented: $kapatSor, titleVisibility: .visible) {
             Button("Kapat", role: .destructive) {
-                baglanti.yap(UzakIstek(tip: .terminalKapat, terminalId: id))
+                baglanti.yap(UzakIstek(tip: .terminalKapat, terminalId: id), tekrarla: false)
                 kapat()
             }
         } message: { Text("İçinde çalışan her şey sonlandırılır.") }
@@ -177,7 +201,7 @@ struct TerminalDetay: View {
     }
 
     private func tus(_ ad: String, _ etiket: String) -> some View {
-        Button(etiket) { baglanti.yap(UzakIstek(tip: .terminalTus, terminalId: id, tus: ad)) }
+        Button(etiket) { baglanti.yap(UzakIstek(tip: .terminalTus, terminalId: id, tus: ad), tekrarla: false) }
             .buttonStyle(.bordered).controlSize(.small).font(.callout.monospaced())
     }
 }

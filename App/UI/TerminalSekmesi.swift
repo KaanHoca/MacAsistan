@@ -127,6 +127,10 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
 
     @Published private(set) var oturumlar: [TerminalOturumu] = []
     @Published var secili: String?
+    /// Mac yeniden başladığında (tmux kapandığında) kaybolan oturumlar; devam ettirilebilir ya da unutulabilir
+    @Published private(set) var kayiplar: [TerminalOturumu.Kayit] = []
+    /// Açılışta yeni kayıp oturum bulundu (sayı)
+    var onKayip: ((Int) -> Void)?
 
     /// Claude Code bir cevabı bitirdiğinde (sıra kullanıcıda) ya da süreç kapandığında
     var onHaber: ((TerminalOturumu, String) -> Void)?
@@ -134,6 +138,7 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
     var onSoru: ((TerminalOturumu, TerminalSorusu) -> Void)?
 
     private var kayitDosyasi: URL { Paths.root.appendingPathComponent("terminaller.json") }
+    private var kayipDosyasi: URL { Paths.root.appendingPathComponent("kayip-terminaller.json") }
     private static let bosKabuklar: Set<String> = ["zsh", "-zsh", "bash", "-bash", "sh", "login", "fish"]
 
     var acikSayisi: Int { oturumlar.filter { !$0.bitti }.count }
@@ -353,10 +358,18 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
 
     /// Önceki açılıştan tmux'ta süren oturumlara yeniden bağlanır
     func geriYukle() {
+        kayiplar = JSONDosya.oku(kayipDosyasi, [TerminalOturumu.Kayit].self) ?? []
         guard Tmux.kurulu else { return }
         Tmux.hazirla()
         let kayitlar = JSONDosya.oku(kayitDosyasi, [TerminalOturumu.Kayit].self) ?? []
         let canli = Tmux.oturumlar
+        // tmux'ta artık olmayanlar: Mac yeniden başlamış ya da tmux kapanmış
+        let yeniKayip = kayitlar.filter { k in !canli.contains(k.id) && !kayiplar.contains(where: { $0.id == k.id }) }
+        if !yeniKayip.isEmpty {
+            kayiplar = yeniKayip + kayiplar
+            JSONDosya.yaz(kayipDosyasi, kayiplar)
+            onKayip?(yeniKayip.count)
+        }
         for k in kayitlar.reversed() where canli.contains(k.id) && !oturumlar.contains(where: { $0.id == k.id }) {
             let o = TerminalOturumu(id: k.id, tur: k.tur, proje: k.proje, istek: k.istek, dizin: k.dizin, baslangic: k.baslangic)
             o.durum = k.tur == .kabuk ? .calisiyor : .sirasende
@@ -366,6 +379,28 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
         }
         if secili == nil { secili = oturumlar.first?.id }
         kaydet()
+    }
+
+    /// Kayıp oturumu sürdürür: Claude Code konuşmasını aynı kimlikle (--resume) açar, kabuğu aynı projede yeniden açar
+    func devamEt(_ k: TerminalOturumu.Kayit) {
+        unut(k)
+        switch k.tur {
+        case .kabuk:
+            yeniKabuk(proje: k.proje)
+        case .claude:
+            let script = """
+            printf '\\033[2mMacAsistan → Claude Code oturumu sürdürülüyor (%s)\\033[0m\\n' \(Aksiyon.tirnak(k.proje ?? "Projeler"))
+            claude --resume \(k.id)
+            """
+            let o = TerminalOturumu(id: k.id, tur: .claude, proje: k.proje, istek: k.istek, dizin: k.dizin, baslangic: k.baslangic)
+            ac(o, komut: ["/bin/zsh", "-l", "-c", script])
+            o.durum = .sirasende     // yeni istek yok; kullanıcıyı bekler
+        }
+    }
+
+    func unut(_ k: TerminalOturumu.Kayit) {
+        kayiplar.removeAll { $0.id == k.id }
+        JSONDosya.yaz(kayipDosyasi, kayiplar)
     }
 
     private func baglan(_ o: TerminalOturumu) {
@@ -541,12 +576,15 @@ struct TerminalSekmesi: View {
 
     var body: some View {
         if yonetici.oturumlar.isEmpty {
-            ContentUnavailableView {
-                Label("Açık terminal yok", systemImage: "terminal")
-            } description: {
-                Text("Bir projede kabuk açabilirsin. Sohbette ya da bir kartta \"Aksiyon Al\" dediğinde Claude Code işi de burada açılır; bitince asistan sohbete haber verir.")
-            } actions: {
-                YeniTerminalMenusu().fixedSize()
+            VStack {
+                ContentUnavailableView {
+                    Label("Açık terminal yok", systemImage: "terminal")
+                } description: {
+                    Text("Bir projede kabuk açabilirsin. Sohbette ya da bir kartta \"Aksiyon Al\" dediğinde Claude Code işi de burada açılır; bitince asistan sohbete haber verir.")
+                } actions: {
+                    YeniTerminalMenusu().fixedSize()
+                }
+                if !yonetici.kayiplar.isEmpty { KayipListesi().frame(maxWidth: 460).padding(.bottom, 30) }
             }
         } else {
             oturumListesi
@@ -573,6 +611,7 @@ struct TerminalSekmesi: View {
                 }
                 .listStyle(.sidebar)
 
+                if !yonetici.kayiplar.isEmpty { KayipListesi().padding(8) }
                 if yonetici.oturumlar.contains(where: \.bitti) {
                     Button("Bitenleri temizle") { yonetici.bitenleriTemizle() }
                         .buttonStyle(.borderless).controlSize(.small).padding(8)
@@ -591,6 +630,33 @@ struct TerminalSekmesi: View {
         }
         .onChange(of: yonetici.secili) { _, _ in yonetici.odakla() }
         .onAppear { yonetici.odakla() }
+    }
+}
+
+/// Mac yeniden başlarken kapanan oturumlar: Claude Code konuşması --resume ile sürdürülebilir
+private struct KayipListesi: View {
+    @EnvironmentObject var yonetici: TerminalYonetici
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Yeniden başlatmada kapananlar", systemImage: "bolt.horizontal.circle")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(yonetici.kayiplar, id: \.id) { k in
+                HStack(spacing: 6) {
+                    Image(systemName: k.tur == .kabuk ? "apple.terminal" : "terminal").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(k.proje ?? "Projeler").font(.callout)
+                        if k.tur == .claude { Text(k.istek).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                    }
+                    Spacer()
+                    Button(k.tur == .claude ? "Devam et" : "Yeniden aç") { yonetici.devamEt(k) }.controlSize(.small)
+                    Button { yonetici.unut(k) } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless).controlSize(.small).help("Listeden kaldır")
+                }
+            }
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

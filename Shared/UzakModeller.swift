@@ -121,6 +121,7 @@ struct UzakIstek: Codable {
         case gorevEkle, gorevDegistir, gorevSil
         // Terminal
         case terminalEkran, terminalYaz, terminalTus, terminalKapat, yeniKabuk, projeler
+        case terminalDevam, terminalUnut      // yeniden başlatmada kapanan oturumlar
         // Ben
         case ben, benKaydet, ayarlarKaydet
     }
@@ -182,6 +183,7 @@ struct UzakDurum: Codable, Equatable {
     var arsiv: [UzakArsiv]
     // Terminal
     var terminaller: [UzakTerminal]
+    var kayipTerminaller: [UzakTerminal]    // Mac yeniden başlarken kapananlar (devam ettirilebilir)
     // Kartlar
     var kartlar: [Kart]                 // bekleyen + ertelenen + son 30 geçmiş
     var kartBekliyor: [UUID]            // asistanın cevap yazdığı kartlar
