@@ -161,13 +161,15 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
     }
 
     /// Bir proje klasöründe (proje nil ise Projeler'de) düz zsh açar
-    func yeniKabuk(proje: String?) {
+    @discardableResult
+    func yeniKabuk(proje: String?) -> TerminalOturumu {
         var dizin = Paths.projeler
         if let proje { dizin = Paths.projeler.appendingPathComponent(proje) }
         if !FileManager.default.fileExists(atPath: dizin.path) { dizin = Paths.projeler }
-        ac(TerminalOturumu(id: "kabuk-" + UUID().uuidString.lowercased().prefix(8), tur: .kabuk,
-                           proje: proje, istek: "", dizin: dizin.path),
-           komut: ["/bin/zsh", "-l"])
+        let o = TerminalOturumu(id: "kabuk-" + UUID().uuidString.lowercased().prefix(8), tur: .kabuk,
+                                proje: proje, istek: "", dizin: dizin.path)
+        ac(o, komut: ["/bin/zsh", "-l"])
+        return o
     }
 
     /// ⌘T: seçili terminalin projesinde yeni kabuk
@@ -190,6 +192,62 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
         secili = o.id
         kaydet()
         goster()
+    }
+
+    // MARK: Açık terminale iş gönderme
+
+    /// Claude Code o an çalışırken gelen istekler; sıra kullanıcıya geçince sırayla yazılır
+    private var bekleyenler: [String: [String]] = [:]
+
+    /// Bir önerinin gideceği açık terminal: önce asistanın seçtiği oturum, yoksa aynı projedeki ilk uygun oturum.
+    /// `bosta`: yalnız önünde komut çalışmayan kabuklar (tmux sorgusu yapar; görünüm gövdesinden çağırma)
+    func hedef(tur: TerminalOturumu.Tur, proje: String?, oturum: String? = nil, bosta: Bool = false) -> TerminalOturumu? {
+        let adaylar = oturumlar.filter { $0.tur == tur && !$0.bitti && (!bosta || !mesgul($0)) }
+        if let k = oturum?.trimmingCharacters(in: .whitespaces).lowercased(), !k.isEmpty,
+           let o = adaylar.first(where: { $0.id.hasPrefix(k) }) { return o }
+        guard let proje else { return nil }
+        return adaylar.first { $0.proje?.caseInsensitiveCompare(proje) == .orderedSame }
+    }
+
+    /// İsteği açık Claude Code oturumuna yazar. Claude çalışıyorsa sıraya alır (false döner).
+    @discardableResult
+    func claudeyaGonder(_ o: TerminalOturumu, istek: String) -> Bool {
+        sec(o)
+        if o.durum == .calisiyor || o.durum == .basliyor {
+            bekleyenler[o.id, default: []].append(istek)
+            return false
+        }
+        yaz(o, istek)
+        return true
+    }
+
+    /// Terminale kullanıcı yazmış gibi metin + Enter gönderir. Çok satırlıysa yapıştırma (bracketed paste)
+    /// olarak gider ki satır sonları erken gönderilmesin.
+    func yaz(_ o: TerminalOturumu, _ metin: String) {
+        let temiz = metin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !temiz.isEmpty, !o.bitti else { return }
+        let govde = temiz.contains("\n") ? "\u{1b}[200~\(temiz)\u{1b}[201~" : temiz
+        o.gorunum.send(source: o.gorunum, data: ArraySlice(Array(govde.utf8)))
+        // Claude Code yapıştırmayı işlemeden Enter gelirse metnin parçası sayılabiliyor
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            o.gorunum.send(source: o.gorunum, data: ArraySlice(Array("\r".utf8)))
+        }
+    }
+
+    func sec(_ o: TerminalOturumu) {
+        secili = o.id
+        goster()
+    }
+
+    /// Ekranın son satırları (asistan terminalde ne olduğunu görsün diye)
+    private func ekranSonu(_ o: TerminalOturumu, satir: Int = 25) -> String? {
+        guard Tmux.kurulu, !o.bitti,
+              let metin = Tmux.calistir(["capture-pane", "-p", "-J", "-t", "=\(o.id):", "-S", "-\(satir)"]) else { return nil }
+        let temiz = metin.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        return temiz.isEmpty ? nil : String(temiz.suffix(1200))
     }
 
     /// Önceki açılıştan tmux'ta süren oturumlara yeniden bağlanır
@@ -229,6 +287,7 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
             o.gorunum.terminate()
         }
         oturumlar.removeAll { $0.id == o.id }
+        bekleyenler[o.id] = nil
         if secili == o.id { secili = oturumlar.first?.id }
         kaydet()
     }
@@ -290,8 +349,12 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
             case (.claude, .sirasende): durum = "cevap verdi, sıra kullanıcıda"
             case (.claude, _): durum = "çalışıyor"
             }
-            let ne = o.tur == .kabuk ? "kabuk (zsh)" : "Claude Code · istek: \(o.istek.prefix(100))"
-            return "- [\(Self.kisaId(o))] \(o.ad) · \(ne) · \(durum)"
+            let ne = o.tur == .kabuk ? "kabuk (zsh)" : "Claude Code · ilk istek: \(o.istek.prefix(100))"
+            var satir = "- [\(Self.kisaId(o))] \(o.ad) · \(ne) · \(durum)"
+            if let ekran = ekranSonu(o) {
+                satir += "\n  Ekranın sonu:\n" + ekran.split(separator: "\n").map { "  | \($0)" }.joined(separator: "\n")
+            }
+            return satir
         }.joined(separator: "\n")
     }
 
@@ -323,6 +386,11 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
                 o.durum = .sirasende
                 o.sonYanit = h.sonYanit
                 onHaber?(o, h.sonYanit ?? "")
+                // Claude çalışırken onaylanmış istek varsa sırası geldi
+                if var kuyruk = bekleyenler[o.id], !kuyruk.isEmpty {
+                    yaz(o, kuyruk.removeFirst())
+                    bekleyenler[o.id] = kuyruk.isEmpty ? nil : kuyruk
+                }
             }
         }
     }

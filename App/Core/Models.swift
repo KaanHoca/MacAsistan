@@ -113,8 +113,14 @@ struct SohbetMesaji: Codable, Identifiable, Equatable {
 struct AksiyonOnerisi: Codable, Identifiable, Equatable {
     var id = UUID()
     var proje: String?
-    var istek: String
+    var istek: String               // Claude Code isteği ya da (kabuk ise) kabuk komutu
     var baslatildi: Date? = nil
+    /// Asistanın seçtiği açık terminal (kısa kimlik); yoksa projeye göre bulunur
+    var oturum: String? = nil
+    /// true: Claude Code isteği değil, kabuk terminalinde çalıştırılacak komut
+    var kabuk: Bool? = nil
+    /// Onaydan sonra ne olduğu: "Akoria terminaline gönderildi", "yeni terminalde başlatıldı"…
+    var sonuc: String? = nil
 }
 
 /// "Yeni sohbet" denince arşive kaldırılan konuşma.

@@ -259,10 +259,17 @@ enum Brain {
     Cevabının içine şu etiketleri koyabilirsin (kullanıcı görmez, uygulama işler):
     <hatirla>kullanıcı hakkında kalıcı olarak hatırlanacak bilgi</hatirla>
     <gorev tarih="yyyy-MM-dd" saat="HH:mm" tekrar="gunluk">yapılacak iş</gorev>  (tarih/saat/tekrar isteğe bağlı; yalnız kullanıcı istediğinde ya da açıkça kabul ettiğinde)
-    <aksiyon proje="ProjeAdı">Claude Code'a verilecek, tek başına anlaşılır, net istek</aksiyon>
+    <aksiyon proje="ProjeAdı" oturum="kısa-id">Claude Code'a verilecek, net istek</aksiyon>
       (Bir projede kod/dosya/git işi yapılması gerekiyorsa: kendin yapamazsın ama bu etiketle kullanıcıya
-       "Aksiyon Al" butonu çıkar; tıklarsa o projede Claude Code bu istekle başlar. "Claude Code'a şunu söyle" gibi
-       talimat yazmak yerine HER ZAMAN bu etiketi kullan. İsteği Claude Code'un bağlamı olmadığını bilerek yaz.)
+       onay butonu çıkar. "Claude Code'a şunu söyle" gibi talimat yazmak yerine HER ZAMAN bu etiketi kullan.
+       ÖNCE bağlamdaki Terminal oturumlarına bak: konuştuğumuz projede açık bir Claude Code terminali varsa
+       oturum="kısa-id" ile onu seç; istek o terminaldeki, konuyu zaten bilen Claude Code'a yazılır, ekranın
+       sonundaki konuşmanın devamı olarak kısa yazabilirsin. Açık terminal yoksa oturum yazma; yeni terminal
+       açılır, isteği Claude Code'un hiç bağlamı olmadığını bilerek eksiksiz yaz.)
+    <komut proje="ProjeAdı" oturum="kısa-id">tek satır kabuk komutu</komut>
+      (Yalnız düz bir kabuk komutu yeterliyse — ör. npm run build, git pull, bir testi çalıştırmak. Kullanıcı onaylarsa
+       o projenin boştaki kabuk terminalinde çalışır, yoksa yeni kabuk açılır. Yıkıcı komut (rm -rf, push --force,
+       reset --hard vb.) önerme; gerekiyorsa Claude Code'a aksiyon olarak bırak.)
     <oneri proje="ProjeAdı" istek="Claude Code'a verilecek istek">kısa başlık</oneri>  (hemen değil, sonra değerlendirilecek bir fikir için kart açar)
     <terminal_kapat oturum="kısa-id"></terminal_kapat>  (bağlamdaki Terminal oturumlarından birini kapatır; oturum="hepsi" hepsini.
       Kullanıcı kapatmanı istediğinde ya da o terminaldeki işin bittiğini söylediğinde kullan. Hâlâ çalışan oturumu uygulama kapatmaz.)
@@ -276,8 +283,9 @@ enum Brain {
     <guncelle baslik="yeni başlık" istek="Claude Code'a verilecek yeni istek" proje="ProjeAdı" tarih="yyyy-MM-dd" saat="HH:mm">yeni açıklama</guncelle>
       (konuşma sonucunda kartı değiştirmek gerekiyorsa; yalnız değişen nitelikleri yaz, açıklama boş kalabilir)
     <hatirla>kullanıcı hakkında kalıcı olarak hatırlanacak bilgi</hatirla>
-    <aksiyon proje="ProjeAdı">Claude Code'a verilecek net istek</aksiyon>  (konuşmada yapılacak bir iş netleşirse; kullanıcıya "Aksiyon Al" butonu çıkar.
-      "Claude Code'a şunu yaptır" diye tarif etmek yerine bu etiketi kullan)
+    <aksiyon proje="ProjeAdı" oturum="kısa-id">Claude Code'a verilecek net istek</aksiyon>  (konuşmada yapılacak bir iş netleşirse; kullanıcıya onay butonu çıkar.
+      "Claude Code'a şunu yaptır" diye tarif etmek yerine bu etiketi kullan. O projede açık bir Claude Code terminali
+      varsa oturum="kısa-id" ile onu seç, istek oraya yazılır; yoksa oturum yazma, yeni terminal açılır)
     Soru kartlarında: kullanıcının cevabını anladıysan kısaca özetle; gerçekten gerekiyorsa tek bir takip sorusu sor, sorgulamaya çevirme.
     """
 

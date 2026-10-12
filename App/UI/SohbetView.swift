@@ -105,32 +105,45 @@ struct Balon: View {
     }
 }
 
-/// Asistanın önerdiği Claude Code işi + "Aksiyon Al" butonu
+/// Asistanın önerdiği Claude Code işi ya da kabuk komutu + onay butonu.
+/// O projede açık uygun bir terminal varsa iş oraya gider ("Terminale gönder").
 struct AksiyonKutusu: View {
     let aksiyon: AksiyonOnerisi
     var aksiyonAl: ((AksiyonOnerisi) -> Void)?
     @State private var acik = false
+    @ObservedObject private var terminal = TerminalYonetici.shared
+
+    private var kabuk: Bool { aksiyon.kabuk == true }
+    /// Gideceği açık terminal (kabukta meşguliyet onay anında kontrol edilir)
+    private var hedef: TerminalOturumu? {
+        terminal.hedef(tur: kabuk ? .kabuk : .claude, proje: aksiyon.proje, oturum: aksiyon.oturum)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Claude Code\(aksiyon.proje.map { " · \($0)" } ?? "")", systemImage: "terminal")
+            Label((kabuk ? "Komut" : "Claude Code") + (aksiyon.proje.map { " · \($0)" } ?? ""),
+                  systemImage: kabuk ? "apple.terminal" : "terminal")
                 .font(.caption.bold()).foregroundStyle(.orange)
-            Text(aksiyon.istek).font(.callout)
+            Text(aksiyon.istek).font(kabuk ? .callout.monospaced() : .callout)
                 .lineLimit(acik ? nil : 3)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .onTapGesture { acik.toggle() }
             HStack {
                 if let t = aksiyon.baslatildi {
-                    Label("Başlatıldı \(Tarih.saat.string(from: t))", systemImage: "checkmark.circle.fill")
+                    Label("\(aksiyon.sonuc ?? "Başlatıldı") · \(Tarih.saat.string(from: t))", systemImage: "checkmark.circle.fill")
                         .font(.caption).foregroundStyle(.green)
                     if let aksiyonAl {
                         Button("Tekrar") { aksiyonAl(aksiyon) }.controlSize(.small)
                     }
                 } else if let aksiyonAl {
-                    Button { aksiyonAl(aksiyon) } label: { Label("Aksiyon Al", systemImage: "play.fill") }
+                    Button { aksiyonAl(aksiyon) } label: { Label(butonMetni, systemImage: hedef == nil ? "play.fill" : "arrow.turn.down.right") }
                         .buttonStyle(.borderedProminent).tint(.orange).controlSize(.small)
-                        .help("Bu isteği \(aksiyon.proje ?? "Projeler") klasöründe Claude Code ile MacAsistan'ın Terminal sekmesinde başlatır")
+                        .help(yardim)
+                    if let o = hedef {
+                        Text("→ \(o.ad) terminali\(o.durum == .calisiyor ? " (çalışıyor, sıraya girer)" : "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -138,6 +151,21 @@ struct AksiyonKutusu: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.orange.opacity(0.25)))
+    }
+
+    private var butonMetni: String {
+        if hedef != nil { return kabuk ? "Terminalde çalıştır" : "Terminale gönder" }
+        return kabuk ? "Çalıştır" : "Aksiyon Al"
+    }
+
+    private var yardim: String {
+        let yer = aksiyon.proje ?? "Projeler"
+        if let o = hedef {
+            return kabuk ? "Komutu açık \(o.ad) terminalinde çalıştırır (orada bir şey çalışıyorsa yeni terminal açar)"
+                         : "İsteği açık \(o.ad) terminalindeki Claude Code'a yazar"
+        }
+        return kabuk ? "Komutu \(yer) klasöründe yeni bir terminalde çalıştırır"
+                     : "Bu isteği \(yer) klasöründe Claude Code ile yeni bir terminalde başlatır"
     }
 }
 

@@ -500,7 +500,9 @@ final class AppState: ObservableObject {
         let tamBaglam: String = {
             let k = kartlar[i]
             let gecmis = (k.mesajlar ?? []).dropLast().map { "\($0.rol == .sen ? "Kullanıcı" : "Sen"): \($0.metin)" }
-            return Brain.kartBaglami(k) + (gecmis.isEmpty ? "" : "\n\nŞimdiye kadarki konuşma:\n" + gecmis.joined(separator: "\n"))
+            return Brain.kartBaglami(k)
+                + "\n[MacAsistan Terminal sekmesindeki oturumlar:\n\(TerminalYonetici.shared.baglamMetni)]"
+                + (gecmis.isEmpty ? "" : "\n\nŞimdiye kadarki konuşma:\n" + gecmis.joined(separator: "\n"))
                 + "\n\nKullanıcı: " + temiz
         }()
         let sistem = Brain.kisilik + "\n\n" + Brain.kartKurallari + "\n" + Brain.gitNotu
@@ -866,10 +868,12 @@ final class AppState: ObservableObject {
 
     /// Sohbetteki ya da kart konuşmasındaki bir "Aksiyon Al" butonu
     func aksiyonBaslat(_ a: AksiyonOnerisi, mesaj: UUID, kart: UUID? = nil) {
+        let sonuc = Aksiyon.yurut(a)
         func isaretle(_ liste: inout [SohbetMesaji]) {
             guard let i = liste.firstIndex(where: { $0.id == mesaj }),
                   let j = liste[i].aksiyonlar?.firstIndex(where: { $0.id == a.id }) else { return }
             liste[i].aksiyonlar?[j].baslatildi = .now
+            liste[i].aksiyonlar?[j].sonuc = sonuc
         }
         if let kart, let k = kartlar.firstIndex(where: { $0.id == kart }) {
             var m = kartlar[k].mesajlar ?? []
@@ -880,8 +884,8 @@ final class AppState: ObservableObject {
             isaretle(&sohbet)
             sohbetiKaydet()
         }
-        Aksiyon.claudeBaslat(proje: a.proje, istek: a.istek)
-        kaydet(Olay(kaynak: .asistan, tur: "aksiyon", proje: a.proje, baslik: String(a.istek.prefix(120)), detay: a.istek))
+        kaydet(Olay(kaynak: .asistan, tur: a.kabuk == true ? "komut" : "aksiyon", proje: a.proje,
+                    baslik: String(a.istek.prefix(120)), detay: a.istek))
     }
 
     /// Önceki çalışmada MacAsistan çöktüyse sohbete kısa not
@@ -1096,7 +1100,7 @@ final class AppState: ObservableObject {
     private func etiketleriIsle(_ metin: String, kartIndex: Int? = nil) -> (String, [AksiyonOnerisi]) {
         var sonuc = metin
         var aksiyonlar: [AksiyonOnerisi] = []
-        let desen = #"<(hatirla|gorev|oneri|guncelle|aksiyon|terminal_kapat)([^>]*)>([\s\S]*?)</\1>"#
+        let desen = #"<(hatirla|gorev|oneri|guncelle|aksiyon|komut|terminal_kapat)([^>]*)>([\s\S]*?)</\1>"#
         guard let rx = try? NSRegularExpression(pattern: desen) else { return (metin, []) }
         let ns = metin as NSString
         var notlar: [String] = []
@@ -1115,10 +1119,11 @@ final class AppState: ObservableObject {
                 kartlar.append(Kart(tur: .oneri, baslik: icerik, proje: attr["proje"], claudeIstek: attr["istek"]))
                 kartlariKaydet()
                 notlar.append("💡 Öneri kartı oluşturuldu: \(icerik)")
-            case "aksiyon":
+            case "aksiyon", "komut":
                 if !icerik.isEmpty {
                     let proje = attr["proje"] ?? (kartIndex.flatMap { kartlar.indices.contains($0) ? kartlar[$0].proje : nil })
-                    aksiyonlar.insert(AksiyonOnerisi(proje: proje, istek: icerik), at: 0)
+                    aksiyonlar.insert(AksiyonOnerisi(proje: proje, istek: icerik, oturum: attr["oturum"],
+                                                     kabuk: tur == "komut" ? true : nil), at: 0)
                 }
             case "terminal_kapat":
                 let not = TerminalYonetici.shared.asistanKapat(attr["oturum"] ?? icerik)
