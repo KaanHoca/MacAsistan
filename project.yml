@@ -98,6 +98,8 @@ targets:
       path: Mobil/MacAsistanMobil.entitlements
       properties:
         aps-environment: development
+    dependencies:
+      - package: SwiftTerm
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.recepkaancaglar.macasistan.mobil

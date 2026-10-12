@@ -112,6 +112,10 @@ struct TerminalDetay: View {
     @State private var ekran = ""
     @State private var metin = ""
     @State private var kapatSor = false
+    /// Canlı yayın açılamadıysa (Mac'te tmux yok) 1,5 sn'de bir ekran görüntüsü kipi
+    @State private var goruntuKipi = false
+    @State private var klavyeTetik = 0
+    @AppStorage("terminalYaziBoyu") private var yaziBoyu = 10.0
 
     private var t: UzakTerminal? { baglanti.veri?.terminaller.first { $0.id == id } }
     private var soru: TerminalSorusu? {
@@ -120,53 +124,35 @@ struct TerminalDetay: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            GeometryReader { alan in
-                ScrollViewReader { kaydir in
-                    ScrollView([.vertical, .horizontal]) {
-                        // Kısa çıktı gerçek terminaldeki gibi sol üstten başlasın (iki yönlü kaydırmada ortalanıyordu)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(ekran.isEmpty ? "…" : ekran)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(Color(white: 0.92))
-                                .textSelection(.enabled)
-                                .fixedSize()
-                                .padding(8)
-                            Color.clear.frame(width: 1, height: 1).id("son")
-                        }
-                        .frame(minWidth: alan.size.width, minHeight: alan.size.height, alignment: .topLeading)
-                    }
+            if goruntuKipi {
+                goruntu
+            } else {
+                CanliTerminal(terminalId: id, yaziBoyu: yaziBoyu, basarisiz: { _ in goruntuKipi = true }, klavyeTetik: klavyeTetik)
                     .background(Color.black)
-                    .onChange(of: ekran) { _, _ in kaydir.scrollTo("son", anchor: .bottomLeading) }
-                }
             }
             if let soru, t?.durum == "izin bekliyor" {
                 SoruKutusu(soru: soru).padding(8)
             }
-            tuslar
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(t?.kabuk == true ? "Komut yaz…" : "Claude Code'a yaz…", text: $metin, axis: .vertical)
-                    .lineLimit(1...5)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button {
-                    let m = metin.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !m.isEmpty else { return }
-                    baglanti.yap(UzakIstek(tip: .terminalYaz, metin: m, terminalId: id), tekrarla: false)
-                    metin = ""
-                } label: { Image(systemName: "return").font(.title3) }
-                .buttonStyle(.borderedProminent)
-                .disabled(metin.trimmingCharacters(in: .whitespaces).isEmpty)
+            if goruntuKipi {
+                tuslar
+                yazmaAlani
             }
-            .padding(8)
         }
         .disabled(baglanti.durum != .bagli || t == nil || t?.durum == "kapandı")
         .navigationTitle(t?.ad ?? "Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button(role: .destructive) { kapatSor = true } label: { Image(systemName: "xmark.circle") }
-                .disabled(t == nil)
+            if !goruntuKipi {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { yaziBoyu = max(7, yaziBoyu - 1) } label: { Image(systemName: "textformat.size.smaller") }
+                    Button { yaziBoyu = min(18, yaziBoyu + 1) } label: { Image(systemName: "textformat.size.larger") }
+                    Button { klavyeTetik += 1 } label: { Image(systemName: "keyboard") }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(role: .destructive) { kapatSor = true } label: { Image(systemName: "xmark.circle") }
+                    .disabled(t == nil)
+            }
         }
         .confirmationDialog("Terminal kapatılsın mı?", isPresented: $kapatSor, titleVisibility: .visible) {
             Button("Kapat", role: .destructive) {
@@ -175,13 +161,56 @@ struct TerminalDetay: View {
             }
         } message: { Text("İçinde çalışan her şey sonlandırılır.") }
         .mobilCerceve()
-        .task(id: baglanti.durum == .bagli) {
-            // Görünür kaldıkça ekranı tazele
+        .task(id: goruntuKipi && baglanti.durum == .bagli) {
+            guard goruntuKipi else { return }
             while !Task.isCancelled {
                 if let y = await baglanti.sor(UzakIstek(tip: .terminalEkran, terminalId: id)), let e = y.metin, e != ekran { ekran = e }
                 try? await Task.sleep(for: .seconds(1.5))
             }
         }
+    }
+
+    /// Yedek kip: ekranın son satırları
+    private var goruntu: some View {
+        GeometryReader { alan in
+            ScrollViewReader { kaydir in
+                ScrollView([.vertical, .horizontal]) {
+                    // Kısa çıktı gerçek terminaldeki gibi sol üstten başlasın (iki yönlü kaydırmada ortalanıyordu)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(ekran.isEmpty ? "…" : ekran)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Color(white: 0.92))
+                            .textSelection(.enabled)
+                            .fixedSize()
+                            .padding(8)
+                        Color.clear.frame(width: 1, height: 1).id("son")
+                    }
+                    .frame(minWidth: alan.size.width, minHeight: alan.size.height, alignment: .topLeading)
+                }
+                .background(Color.black)
+                .onChange(of: ekran) { _, _ in kaydir.scrollTo("son", anchor: .bottomLeading) }
+            }
+        }
+    }
+
+    private var yazmaAlani: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField(t?.kabuk == true ? "Komut yaz…" : "Claude Code'a yaz…", text: $metin, axis: .vertical)
+                .lineLimit(1...5)
+                .textFieldStyle(.roundedBorder)
+                .font(.callout.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button {
+                let m = metin.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !m.isEmpty else { return }
+                baglanti.yap(UzakIstek(tip: .terminalYaz, metin: m, terminalId: id), tekrarla: false)
+                metin = ""
+            } label: { Image(systemName: "return").font(.title3) }
+            .buttonStyle(.borderedProminent)
+            .disabled(metin.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .padding(8)
     }
 
     private var tuslar: some View {

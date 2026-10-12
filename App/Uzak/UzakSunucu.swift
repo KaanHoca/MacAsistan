@@ -12,6 +12,8 @@ final class UzakSunucu {
         let baglanti: NWConnection
         var dogrulandi = false
         var cihaz = "iPhone"
+        /// Bu telefonun canlı izlediği terminaller
+        var canlilar: [String: CanliYayin] = [:]
         init(_ b: NWConnection) { baglanti = b }
     }
 
@@ -86,16 +88,22 @@ final class UzakSunucu {
     }
 
     private func kapat(_ i: Istemci) {
+        for c in i.canlilar.values { c.bitir() }
+        i.canlilar = [:]
         i.baglanti.cancel()
         istemciler[ObjectIdentifier(i)] = nil
         Telefon.shared.bagliCihazlar = istemciler.values.filter(\.dogrulandi).map(\.cihaz)
     }
 
     private func dinle(_ i: Istemci) {
-        i.baglanti.receiveMessage { [weak self, weak i] veri, _, _, hata in
+        i.baglanti.receiveMessage { [weak self, weak i] veri, baglam, _, hata in
             MainActor.assumeIsolated {
                 guard let self, let i else { return }
-                if let veri, !veri.isEmpty { self.isle(veri, i) }
+                let ikili = (baglam?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                             as? NWProtocolWebSocket.Metadata)?.opcode == .binary
+                if let veri, !veri.isEmpty {
+                    if ikili { self.canliGirdi(veri, i) } else { self.isle(veri, i) }
+                }
                 if hata == nil, self.istemciler[ObjectIdentifier(i)] != nil { self.dinle(i) } else { self.kapat(i) }
             }
         }
@@ -108,8 +116,8 @@ final class UzakSunucu {
         gonder(veri, i)
     }
 
-    private func gonder(_ veri: Data, _ i: Istemci) {
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+    private func gonder(_ veri: Data, _ i: Istemci, ikili: Bool = false) {
+        let meta = NWProtocolWebSocket.Metadata(opcode: ikili ? .binary : .text)
         let baglam = NWConnection.ContentContext(identifier: "mesaj", metadata: [meta])
         i.baglanti.send(content: veri, contentContext: baglam, isComplete: true, completion: .contentProcessed { _ in })
     }
@@ -263,6 +271,32 @@ final class UzakSunucu {
         case .terminalUnut:
             guard let k = t.kayiplar.first(where: { $0.id == istek.terminalId }) else { return hata("Oturum bulunamadı") }
             t.unut(k); tamam()
+        case .canliBaslat:
+            guard let terminal, !terminal.bitti else { return hata("Terminal bulunamadı") }
+            i.canlilar[terminal.id]?.bitir()
+            guard let c = CanliYayin(terminalId: terminal.id, sutun: istek.sutun ?? 80, satir: istek.satir ?? 40) else {
+                return hata("Canlı terminal için Mac'te tmux gerekiyor")
+            }
+            let tid = terminal.id
+            c.veriGeldi = { [weak self, weak i] baytlar in
+                guard let self, let i else { return }
+                MainActor.assumeIsolated { self.gonder(CanliCerceve.paketle(tid, baytlar), i, ikili: true) }
+            }
+            c.bitti = { [weak self, weak i] in
+                guard let self, let i else { return }
+                MainActor.assumeIsolated {
+                    i.canlilar[tid] = nil
+                    self.gonder(UzakYanit(tip: .canliBitti, metin: tid), i)
+                }
+            }
+            i.canlilar[tid] = c
+            tamam()
+        case .canliBoyut:
+            guard let tid = istek.terminalId, let c = i.canlilar[tid] else { return hata("Canlı yayın yok") }
+            c.boyutla(sutun: istek.sutun ?? 80, satir: istek.satir ?? 40); tamam()
+        case .canliBitir:
+            if let tid = istek.terminalId { i.canlilar.removeValue(forKey: tid)?.bitir() }
+            tamam()
         case .projeler:
             veriGonder(liste: YeniTerminalMenusu.projeAdlari())
 
@@ -287,6 +321,12 @@ final class UzakSunucu {
             if mailAcildi { s.mailTara() }
             tamam()
         }
+    }
+
+    /// Telefondan canlı terminale gelen tuşlar
+    private func canliGirdi(_ veri: Data, _ i: Istemci) {
+        guard i.dogrulandi, let (tid, baytlar) = CanliCerceve.ac(veri), let c = i.canlilar[tid] else { return }
+        c.yaz(baytlar)
     }
 
     private func dogrula(_ istek: UzakIstek, _ i: Istemci) {

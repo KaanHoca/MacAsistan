@@ -122,6 +122,7 @@ struct UzakIstek: Codable {
         // Terminal
         case terminalEkran, terminalYaz, terminalTus, terminalKapat, yeniKabuk, projeler
         case terminalDevam, terminalUnut      // yeniden başlatmada kapanan oturumlar
+        case canliBaslat, canliBoyut, canliBitir  // canlı terminal yayını (baytlar ikili WebSocket çerçevesiyle)
         // Ben
         case ben, benKaydet, ayarlarKaydet
     }
@@ -144,6 +145,8 @@ struct UzakIstek: Codable {
     var arsivId: UUID? = nil
     var terminalId: String? = nil
     var tus: String? = nil          // terminalTus: esc, ctrlc, enter, yukari, asagi, tab
+    var sutun: Int? = nil           // canlı terminal boyutu
+    var satir: Int? = nil
     var proje: String? = nil        // donus / yeniKabuk
     var ayarlar: UzakAyarlar? = nil
     var apnsToken: String? = nil    // apnsKaydet
@@ -152,7 +155,7 @@ struct UzakIstek: Codable {
 
 /// Mac'ten telefona
 struct UzakYanit: Codable {
-    enum Tip: String, Codable { case durum, tamam, hata, veri }
+    enum Tip: String, Codable { case durum, tamam, hata, veri, canliBitti }
     var tip: Tip
     var istekId: String? = nil
     var durum: UzakDurum? = nil
@@ -236,4 +239,22 @@ struct UzakBulgu: Codable, Equatable, Identifiable {
     var baslik: String
     var aciklama: String
     var oncelik: Int        // 0 acil, 1 önemli, 2 bilgi
+}
+
+/// Canlı terminal baytları ikili WebSocket çerçevesiyle taşınır: [kimlik uzunluğu (1 bayt)][kimlik][baytlar]
+enum CanliCerceve {
+    static func paketle(_ terminalId: String, _ baytlar: ArraySlice<UInt8>) -> Data {
+        let id = Array(terminalId.utf8.prefix(255))
+        var d = Data(capacity: 1 + id.count + baytlar.count)
+        d.append(UInt8(id.count))
+        d.append(contentsOf: id)
+        d.append(contentsOf: baytlar)
+        return d
+    }
+
+    static func ac(_ d: Data) -> (String, ArraySlice<UInt8>)? {
+        let b = [UInt8](d)
+        guard let n = b.first.map(Int.init), b.count >= 1 + n, let id = String(bytes: b[1..<(1 + n)], encoding: .utf8) else { return nil }
+        return (id, b[(1 + n)...])
+    }
 }

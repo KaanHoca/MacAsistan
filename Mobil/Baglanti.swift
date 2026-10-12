@@ -21,6 +21,9 @@ final class Baglanti: ObservableObject {
     private var gidenZamani: [String: Date] = [:]
     private var gidenlerGonderiliyor = false
     private var yoklama: Task<Void, Never>?
+    /// Canlı terminal alıcıları (terminalId → baytlar / yayın bitti)
+    private var canliAlicilar: [String: (ArraySlice<UInt8>) -> Void] = [:]
+    private var canliBitisleri: [String: () -> Void] = [:]
 
     private var gorev: URLSessionWebSocketTask?
     private var apnsToken: String?
@@ -110,7 +113,7 @@ final class Baglanti: ObservableObject {
                 case .success(let m):
                     switch m {
                     case .string(let s): self.isle(Data(s.utf8))
-                    case .data(let d): self.isle(d)
+                    case .data(let d): self.canliIsle(d)
                     @unknown default: break
                     }
                     self.dinle(g)
@@ -153,10 +156,38 @@ final class Baglanti: ObservableObject {
             devam.resume(returning: y)
             return
         }
+        if y.tip == .canliBitti, let id = y.metin {
+            canliBitisleri[id]?()
+            return
+        }
         if y.tip == .hata {
             uyari = y.mesaj
             if y.mesaj?.contains("Eşleme geçersiz") == true { aktif = false }
         }
+    }
+
+    // MARK: Canlı terminal
+
+    func canliDinle(_ terminalId: String, veri: @escaping (ArraySlice<UInt8>) -> Void, bitti: @escaping () -> Void) {
+        canliAlicilar[terminalId] = veri
+        canliBitisleri[terminalId] = bitti
+    }
+
+    func canliBirak(_ terminalId: String) {
+        canliAlicilar[terminalId] = nil
+        canliBitisleri[terminalId] = nil
+        if durum == .bagli { gonder(UzakIstek(tip: .canliBitir, terminalId: terminalId)) }
+    }
+
+    /// Telefon klavyesinden gelen baytlar
+    func canliYaz(_ terminalId: String, _ baytlar: ArraySlice<UInt8>) {
+        gorev?.send(.data(CanliCerceve.paketle(terminalId, baytlar))) { _ in }
+    }
+
+    private func canliIsle(_ d: Data) {
+        sonGorulme = .now
+        guard let (id, baytlar) = CanliCerceve.ac(d) else { return }
+        canliAlicilar[id]?(baytlar)
     }
 
     private func bekleyenleriBosalt() {
