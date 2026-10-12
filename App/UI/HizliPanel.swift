@@ -80,6 +80,9 @@ struct HizliView: View {
     @State private var sorulanId: UUID?
     @FocusState private var odak: Bool
     @State private var dikteTetik = 0
+    /// Cevap içeriğinin doğal yüksekliği. ScrollView'a sabit yükseklik vermek için ölçülür;
+    /// esnek (maxHeight) bırakılırsa kendini boyutlandıran pencereyle sonsuz layout döngüsüne giriyor.
+    @State private var cevapYuksekligi: CGFloat = 0
     @ObservedObject private var dikte = Dikte.shared
 
     /// Bu panelden sorulan son sorunun cevabı
@@ -123,8 +126,9 @@ struct HizliView: View {
                                     }
                                 }
                             }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cevapYuksekligi = $0.rounded(.up) }
                         }
-                        .frame(maxHeight: 340)
+                        .frame(height: min(cevapYuksekligi, 340))
                     } else {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
