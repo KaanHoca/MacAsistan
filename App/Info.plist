@@ -37,5 +37,9 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>MacAsistan, Apple Mail gelen kutunu (gönderen, konu, cevaplandı mı) okuyup sana hatırlatma yapabilmek için izin ister. Mail göndermez, silmez.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MacAsistan, konuşarak yazabilmen (dikte) için mikrofonu yalnız mikrofon butonuna bastığında kullanır.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>MacAsistan, söylediklerini Türkçe yazıya çevirmek için konuşma tanımayı kullanır. Mümkünse tanıma cihaz üzerinde yapılır.</string>
 </dict>
 </plist>

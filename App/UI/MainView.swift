@@ -337,6 +337,7 @@ struct KartView: View {
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...5)
                 .onSubmit(gonder)
+            MikrofonButonu(metin: $mesaj).padding(.bottom, 4)
             Button(action: gonder) { Image(systemName: "paperplane.fill") }
                 .disabled(bekliyor || mesaj.trimmingCharacters(in: .whitespaces).isEmpty)
         }
@@ -344,9 +345,12 @@ struct KartView: View {
 
     private var redAlani: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Neden? (isteğe bağlı — asistan bundan öğrenir)", text: $redNedeni, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { state.reddet(kart, neden: redNedeni) }
+            HStack {
+                TextField("Neden? (isteğe bağlı — asistan bundan öğrenir)", text: $redNedeni, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { state.reddet(kart, neden: redNedeni) }
+                MikrofonButonu(metin: $redNedeni)
+            }
             HStack {
                 Button("Reddet") { state.reddet(kart, neden: redNedeni) }.buttonStyle(.borderedProminent).tint(.red)
                 Button("Vazgeç") { redSoruluyor = false; redNedeni = "" }
@@ -361,6 +365,7 @@ struct KartView: View {
             TextField("Claude Code ne yapsın?", text: $aksiyonIstek, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...8)
+                .overlay(alignment: .topTrailing) { MikrofonButonu(metin: $aksiyonIstek).padding(5) }
             HStack {
                 Button { state.kartAksiyonu(kart, istek: aksiyonIstek) } label: {
                     Label("Claude Code'da başlat", systemImage: "play.fill")
@@ -390,6 +395,7 @@ struct KartView: View {
                       text: $kendiOneri, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...5)
+                .overlay(alignment: .topTrailing) { MikrofonButonu(metin: $kendiOneri).padding(5) }
             HStack {
                 Button("Kaydet ve kapat") { state.kendiOnerisiyleKapat(kart, metin: kendiOneri) }
                     .buttonStyle(.borderedProminent).tint(.teal)
@@ -479,6 +485,7 @@ struct KartView: View {
     }
 
     private func gonder() {
+        Dikte.shared.durdur()
         let m = mesaj.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !m.isEmpty, !bekliyor else { return }
         mesaj = ""

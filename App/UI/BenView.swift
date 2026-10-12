@@ -49,6 +49,15 @@ struct BenView: View {
                             .scrollContentBackground(.hidden)
                             .padding(6)
                             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(alignment: .bottomTrailing) {
+                                HStack(spacing: 4) {
+                                    Text("Konuşarak ekle").font(.caption2).foregroundStyle(.secondary)
+                                    MikrofonButonu(metin: $metin)
+                                }
+                                .padding(6)
+                                .background(.regularMaterial, in: Capsule())
+                                .padding(8)
+                            }
                         HStack {
                             Button("Kaydet") {
                                 Memory.yaz(Paths.ben, metin)
@@ -147,6 +156,10 @@ struct AyarlarView: View {
                 LabeledContent("Hızlı soru kısayolu") {
                     if state.kisayolKayitli { Text("⌥ Space").font(.body.monospaced()) }
                     else { Text("⌥ Space başka bir uygulamada kullanılıyor").foregroundStyle(.red) }
+                }
+                LabeledContent("Konuşarak sor kısayolu") {
+                    if state.dikteKisayolKayitli { Text("⌥ ⇧ Space").font(.body.monospaced()) }
+                    else { Text("⌥ ⇧ Space başka bir uygulamada kullanılıyor").foregroundStyle(.red) }
                 }
                 Toggle("Günaydın brifingi", isOn: $state.ayarlar.sabahBrifingi)
                 Stepper("Projeye \(Int(state.ayarlar.donusEsigiSaat)) saat ara verince \"nerede kalmıştın\" notu",

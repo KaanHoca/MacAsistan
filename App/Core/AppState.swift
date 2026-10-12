@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import ServiceManagement
 import UserNotifications
@@ -46,6 +47,7 @@ final class AppState: ObservableObject {
     @Published private(set) var sonBekciTarama: Date?
     @Published private(set) var brifingHazirlaniyor = false
     @Published private(set) var kisayolKayitli = false
+    @Published private(set) var dikteKisayolKayitli = false
     @Published private(set) var duraklatBitis: Date?
     @Published private(set) var beyinDurumu: WidgetSnapshot.BeyinDurumu = .bilinmiyor
     @Published private(set) var beyinNotu: String?
@@ -155,9 +157,10 @@ final class AppState: ObservableObject {
         claudeObs.baslat()
         mailObs.baslat()
 
-        GlobalKisayol.shared.eylem = { HizliPanel.degistir() }
-        GlobalKisayol.shared.kaydet()
+        GlobalKisayol.shared.kaydet(id: 1, tus: kVK_Space, degistirici: optionKey) { HizliPanel.degistir() }
+        GlobalKisayol.shared.kaydet(id: 2, tus: kVK_Space, degistirici: optionKey | shiftKey) { HizliPanel.goster(dikte: true) }
         kisayolKayitli = GlobalKisayol.shared.kayitli
+        dikteKisayolKayitli = GlobalKisayol.shared.dikteKayitli
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
 

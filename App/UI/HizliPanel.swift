@@ -11,7 +11,7 @@ enum HizliPanel {
         if let p = panel, p.isVisible { gizle() } else { goster() }
     }
 
-    static func goster() {
+    static func goster(dikte: Bool = false) {
         if panel == nil {
             let p = KlavyePaneli(contentRect: NSRect(x: 0, y: 0, width: 640, height: 120),
                                  styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
@@ -47,10 +47,11 @@ enum HizliPanel {
             p.setFrameOrigin(NSPoint(x: e.midX - p.frame.width / 2, y: ustKenar - p.frame.height))
         }
         p.makeKeyAndOrderFront(nil)
-        NotificationCenter.default.post(name: .hizliPanelAcildi, object: nil)
+        NotificationCenter.default.post(name: .hizliPanelAcildi, object: nil, userInfo: ["dikte": dikte])
     }
 
     static func gizle() {
+        Dikte.shared.durdur()
         panel?.orderOut(nil)
     }
 }
@@ -70,6 +71,8 @@ struct HizliView: View {
     @State private var metin = ""
     @State private var sorulanId: UUID?
     @FocusState private var odak: Bool
+    @State private var dikteTetik = 0
+    @ObservedObject private var dikte = Dikte.shared
 
     /// Bu panelden sorulan son sorunun cevabı
     private var cevap: SohbetMesaji? {
@@ -81,11 +84,13 @@ struct HizliView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "sparkles").font(.title2).foregroundStyle(.tint)
-                TextField("MacAsistan'a sor…", text: $metin)
+                TextField(dikte.aktifId != nil ? "Dinliyorum…" : "MacAsistan'a sor…", text: $metin)
                     .textFieldStyle(.plain)
                     .font(.system(size: 22))
                     .focused($odak)
                     .onSubmit(gonder)
+                MikrofonButonu(metin: $metin, tetik: dikteTetik)
+                    .font(.title3)
                 if state.sohbetBekliyor { ProgressView().controlSize(.small) }
             }
             .padding(.horizontal, 18)
@@ -129,7 +134,7 @@ struct HizliView: View {
                 }
                 Spacer()
                 Button("Sohbette aç") { HizliPanel.gizle(); AnaPencere.goster(.sohbet) }.buttonStyle(.link)
-                Text("esc").foregroundStyle(.tertiary)
+                Text("⌥⇧Space: konuşarak sor · esc").foregroundStyle(.tertiary)
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -140,8 +145,9 @@ struct HizliView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)))
         .onAppear { odak = true }
-        .onReceive(NotificationCenter.default.publisher(for: .hizliPanelAcildi)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .hizliPanelAcildi)) { n in
             odak = true
+            if n.userInfo?["dikte"] as? Bool == true { dikteTetik += 1 }
             // Uzun süre önce sorulduysa eski cevabı gösterme
             if let id = sorulanId, let m = state.sohbet.first(where: { $0.id == id }),
                Date.now.timeIntervalSince(m.ts) > 600 { sorulanId = nil }
@@ -151,6 +157,7 @@ struct HizliView: View {
     private func gonder() {
         let m = metin.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !m.isEmpty, !state.sohbetBekliyor else { return }
+        Dikte.shared.durdur()
         metin = ""
         state.gonder(m)
         sorulanId = state.sohbet.last(where: { $0.rol == .sen })?.id

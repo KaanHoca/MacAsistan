@@ -77,6 +77,7 @@ struct PanelView: View {
                 TextField("Asistana bir şey sor…", text: $hizliMesaj)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(gonder)
+                MikrofonButonu(metin: $hizliMesaj)
                 Button(action: gonder) { Image(systemName: "paperplane.fill") }
                     .disabled(hizliMesaj.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -102,6 +103,7 @@ struct PanelView: View {
     }
 
     private func gonder() {
+        Dikte.shared.durdur()
         let m = hizliMesaj
         hizliMesaj = ""
         state.gonder(m)

@@ -64,6 +64,9 @@ struct SohbetView: View {
                     .onSubmit(gonder)
                     .padding(8)
                     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                MikrofonButonu(metin: $metin)
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                    .padding(.bottom, 8)
                 Button(action: gonder) { Image(systemName: "paperplane.fill") }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(state.sohbetBekliyor || metin.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -73,6 +76,7 @@ struct SohbetView: View {
     }
 
     private func gonder() {
+        Dikte.shared.durdur()
         let m = metin
         metin = ""
         state.gonder(m)

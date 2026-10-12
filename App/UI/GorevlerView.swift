@@ -11,6 +11,7 @@ struct GorevlerView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 TextField("Yeni iş ekle…", text: $yeni).textFieldStyle(.roundedBorder).onSubmit(ekle)
+                MikrofonButonu(metin: $yeni)
                 Toggle("Saat", isOn: $saatVar).toggleStyle(.checkbox)
                 if saatVar {
                     DatePicker("", selection: $saat, displayedComponents: .hourAndMinute).labelsHidden().frame(width: 80)

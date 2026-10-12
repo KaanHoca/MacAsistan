@@ -28,6 +28,8 @@ targets:
         CFBundleDisplayName: MacAsistan
         LSUIElement: true
         LSMinimumSystemVersion: "14.0"
+        NSMicrophoneUsageDescription: MacAsistan, konuşarak yazabilmen (dikte) için mikrofonu yalnız mikrofon butonuna bastığında kullanır.
+        NSSpeechRecognitionUsageDescription: MacAsistan, söylediklerini Türkçe yazıya çevirmek için konuşma tanımayı kullanır. Mümkünse tanıma cihaz üzerinde yapılır.
         NSAppleEventsUsageDescription: MacAsistan, Apple Mail gelen kutunu (gönderen, konu, cevaplandı mı) okuyup sana hatırlatma yapabilmek için izin ister. Mail göndermez, silmez.
         CFBundleURLTypes:
           - CFBundleURLName: com.recepkaancaglar.macasistan
@@ -37,6 +39,7 @@ targets:
       properties:
         com.apple.security.application-groups: [SFHA5C9GZS.com.recepkaancaglar.macasistan]
         com.apple.security.automation.apple-events: true
+        com.apple.security.device.audio-input: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.recepkaancaglar.macasistan
