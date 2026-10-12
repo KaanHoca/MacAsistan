@@ -116,8 +116,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let bilgi = response.notification.request.content.userInfo
         let ham = bilgi["sekme"] as? String
         let terminal = bilgi["terminal"] as? String
+        let soru = (bilgi["terminalSorusu"] as? String).flatMap(UUID.init(uuidString:))
+        let eylem = response.actionIdentifier
         Task { @MainActor in
-            if let terminal {
+            if let soru, eylem == "izin-evet" || eylem == "izin-hayir" {
+                // Uygulamayı öne getirmeden terminale cevabı yaz
+                let s = AppState.shared.sohbet.last { $0.terminalSorusu?.id == soru }?.terminalSorusu
+                AppState.shared.terminalSorusunuCevapla(soru, secim: eylem == "izin-evet" ? s?.secenekler.first : nil)
+            } else if let terminal {
                 TerminalYonetici.shared.secili = terminal
                 TerminalYonetici.shared.goster()
             } else {

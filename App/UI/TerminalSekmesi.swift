@@ -18,6 +18,8 @@ final class TerminalOturumu: ObservableObject, Identifiable {
     let baslangic: Date
     @Published var durum: Durum = .basliyor
     @Published var sonYanit: String?
+    /// Ekranda cevap bekleyen soru (izin isteği vb.)
+    @Published var soru: TerminalSorusu?
     let gorunum: TerminalGorunumu
     /// Kopan tmux istemcisini yeniden bağlarken döngüye girmemek için
     var sonBaglanma = Date.distantPast
@@ -128,6 +130,8 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
 
     /// Claude Code bir cevabı bitirdiğinde (sıra kullanıcıda) ya da süreç kapandığında
     var onHaber: ((TerminalOturumu, String) -> Void)?
+    /// Claude Code ekranda seçimli bir soruyla (izin vb.) kullanıcıyı bekliyor
+    var onSoru: ((TerminalOturumu, TerminalSorusu) -> Void)?
 
     private var kayitDosyasi: URL { Paths.root.appendingPathComponent("terminaller.json") }
     private static let bosKabuklar: Set<String> = ["zsh", "-zsh", "bash", "-bash", "sh", "login", "fish"]
@@ -239,15 +243,112 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
         goster()
     }
 
+    /// Görünür ekran + son `satir` satırlık geçmiş, sarılmış satırlar birleştirilmiş
+    private func ekran(_ o: TerminalOturumu, satir: Int) -> String? {
+        guard Tmux.kurulu, !o.bitti else { return nil }
+        return Tmux.calistir(["capture-pane", "-p", "-J", "-t", "=\(o.id):", "-S", "-\(satir)"])
+    }
+
     /// Ekranın son satırları (asistan terminalde ne olduğunu görsün diye)
     private func ekranSonu(_ o: TerminalOturumu, satir: Int = 25) -> String? {
-        guard Tmux.kurulu, !o.bitti,
-              let metin = Tmux.calistir(["capture-pane", "-p", "-J", "-t", "=\(o.id):", "-S", "-\(satir)"]) else { return nil }
+        guard let metin = ekran(o, satir: satir) else { return nil }
         let temiz = metin.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
         return temiz.isEmpty ? nil : String(temiz.suffix(1200))
+    }
+
+    // MARK: Claude Code'un soruları (izin vb.)
+
+    /// Hook: Claude Code kullanıcıyı bekliyor. Yalnız bizim terminallerimizdeki oturumlar cevaplanabilir.
+    func bildirimGeldi(oturum sid: String, tur: String, mesaj: String) {
+        // idle_prompt: cevap verip bekliyor — Stop zaten haber veriyor
+        guard tur != "idle_prompt", tur != "auth_success",
+              let o = oturumlar.first(where: { $0.id == sid && $0.tur == .claude && !$0.bitti }) else { return }
+        soruyuOku(o, izin: tur == "permission_prompt", deneme: 0)
+    }
+
+    /// Hook olayı dosya yoklamasıyla gecikmeli gelir, ekran çoktan çizilmiştir; yine de çizim
+    /// yetişmediyse kısa aralıklarla birkaç kez dener
+    private func soruyuOku(_ o: TerminalOturumu, izin: Bool, deneme: Int) {
+        guard let e = ekran(o, satir: 60), let (soru, ayrinti, secenekler) = Self.soruCikar(e) else {
+            if deneme < 3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.soruyuOku(o, izin: izin, deneme: deneme + 1) }
+            }
+            return
+        }
+        // Aynı soru için ikinci kez haber verme
+        if let eski = o.soru, eski.secenekler == secenekler, eski.ayrinti == ayrinti { return }
+        let s = TerminalSorusu(oturum: o.id, proje: o.proje, izin: izin, soru: soru, ayrinti: ayrinti, secenekler: secenekler)
+        soruAyarla(o, s)
+        onSoru?(o, s)
+    }
+
+    /// Ekranın altındaki numaralı seçim menüsünü ve üstündeki soru/ayrıntıyı çıkarır.
+    /// Menü ekranın en altında değilse (geçmişte kalmışsa) nil.
+    nonisolated static func soruCikar(_ ekran: String) -> (String, String, [TerminalSorusu.Secenek])? {
+        guard let rx = try? NSRegularExpression(pattern: #"^(?:[❯›>]\s*)?(\d{1,2})\.\s+(.+)$"#) else { return nil }
+        func secenek(_ s: String) -> TerminalSorusu.Secenek? {
+            let ns = s as NSString
+            guard let m = rx.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) else { return nil }
+            return .init(no: ns.substring(with: m.range(at: 1)), metin: ns.substring(with: m.range(at: 2)))
+        }
+        // Dar ekranda Claude Code uzun seçeneği alt satıra girintili sarar: o satırı seçeneğe ekle
+        var satirlar: [String] = []
+        var oncekiSecenek = false
+        for ham in ekran.components(separatedBy: "\n") {
+            let duz = ham.replacingOccurrences(of: "\u{a0}", with: " ")
+            let s = duz.trimmingCharacters(in: .whitespaces)
+            guard !s.isEmpty else { continue }
+            let girinti = duz.prefix { $0 == " " }.count
+            if secenek(s) != nil {
+                satirlar.append(s); oncekiSecenek = true
+            } else if oncekiSecenek, girinti >= 5, let son = satirlar.indices.last {
+                satirlar[son] += " " + s
+            } else {
+                satirlar.append(s); oncekiSecenek = false
+            }
+        }
+        guard let son = satirlar.lastIndex(where: { secenek($0) != nil }), son >= satirlar.count - 4 else { return nil }
+        var bas = son
+        while bas > 0, secenek(satirlar[bas - 1]) != nil { bas -= 1 }
+        let secenekler = satirlar[bas...son].compactMap(secenek)
+        // 1'den başlayıp ardışık gitmeli; yoksa sıradan bir numaralı liste olabilir
+        guard secenekler.count >= 2, secenekler.enumerated().allSatisfy({ $0.element.no == "\($0.offset + 1)" }) else { return nil }
+
+        let ayirici = CharacterSet(charactersIn: "─╌━═-─ ")
+        let ust = satirlar[..<bas]
+        let soru = ust.last ?? ""
+        var ayrinti: [String] = []
+        for s in ust.dropLast().reversed() {
+            if s.unicodeScalars.allSatisfy(ayirici.contains) {
+                if s.count > 20, s.hasPrefix("─") { break }   // diyaloğun üst sınırı
+                continue
+            }
+            ayrinti.insert(s, at: 0)
+            if ayrinti.count >= 10 { break }
+        }
+        return (soru, ayrinti.filter { !$0.hasPrefix("Tip:") }.joined(separator: "\n"), secenekler)
+    }
+
+    /// Soruyu cevaplar. Ekranda hâlâ aynı menü yoksa (terminalden cevaplanmış ya da kapanmışsa)
+    /// hiçbir şey yazmaz ve false döner; yoksa giriş kutusuna yanlışlıkla rakam yazılırdı.
+    /// `secim` nil ise reddeder (Esc).
+    func cevapla(_ s: TerminalSorusu, secim: TerminalSorusu.Secenek?) -> Bool {
+        guard let o = oturumlar.first(where: { $0.id == s.oturum }), !o.bitti,
+              let e = ekran(o, satir: 60), let simdi = Self.soruCikar(e),
+              simdi.2 == s.secenekler, simdi.1 == s.ayrinti else { return false }
+        let tus = secim?.no ?? "\u{1b}"
+        o.gorunum.send(source: o.gorunum, data: ArraySlice(Array(tus.utf8)))
+        soruAyarla(o, nil)
+        return true
+    }
+
+    /// Sohbetteki soru kutuları yöneticiyi izler; oturumdaki değişikliği onlara da duyur
+    private func soruAyarla(_ o: TerminalOturumu, _ s: TerminalSorusu?) {
+        objectWillChange.send()
+        o.soru = s
     }
 
     /// Önceki açılıştan tmux'ta süren oturumlara yeniden bağlanır
@@ -384,6 +485,7 @@ final class TerminalYonetici: NSObject, ObservableObject, LocalProcessTerminalVi
                 o.durum = .calisiyor
             } else if o.durum == .calisiyor {
                 o.durum = .sirasende
+                soruAyarla(o, nil)
                 o.sonYanit = h.sonYanit
                 onHaber?(o, h.sonYanit ?? "")
                 // Claude çalışırken onaylanmış istek varsa sırası geldi

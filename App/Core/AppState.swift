@@ -143,6 +143,8 @@ final class AppState: ObservableObject {
             self.snapshotGuncelle()
         }
         TerminalYonetici.shared.onHaber = { [weak self] o, yanit in self?.terminalHaberi(o, yanit: yanit) }
+        TerminalYonetici.shared.onSoru = { [weak self] o, s in self?.terminalSorusuGeldi(o, s) }
+        claudeObs.onBildirim = { sid, tur, mesaj in TerminalYonetici.shared.bildirimGeldi(oturum: sid, tur: tur, mesaj: mesaj) }
         mailObs.onOlay = { [weak self] o in Task { @MainActor in self?.kaydet(o) } }
         mailObs.onDurum = { [weak self] m, h in
             Task { @MainActor in
@@ -168,6 +170,13 @@ final class AppState: ObservableObject {
         dikteKisayolKayitli = GlobalKisayol.shared.dikteKayitli
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        // İzin bildirimlerinde uygulamayı açmadan cevap verilebilsin
+        UNUserNotificationCenter.current().setNotificationCategories([
+            UNNotificationCategory(identifier: "terminal-izin", actions: [
+                UNNotificationAction(identifier: "izin-evet", title: "Evet, izin ver"),
+                UNNotificationAction(identifier: "izin-hayir", title: "Hayır", options: [.destructive]),
+            ], intentIdentifiers: []),
+        ])
 
         timerlar = [
             Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
@@ -886,6 +895,40 @@ final class AppState: ObservableObject {
         }
         kaydet(Olay(kaynak: .asistan, tur: a.kabuk == true ? "komut" : "aksiyon", proje: a.proje,
                     baslik: String(a.istek.prefix(120)), detay: a.istek))
+    }
+
+    /// Terminaldeki Claude Code soru soruyor / izin istiyor: sohbete cevap butonlarıyla yaz, bakmıyorsan bildir
+    private func terminalSorusuGeldi(_ o: TerminalOturumu, _ s: TerminalSorusu) {
+        // Zaten o terminale bakıyorsan cevabı orada verirsin
+        guard !TerminalYonetici.shared.bakiliyor(o) else { return }
+        let baslik = s.izin ? "Claude Code izin istiyor · \(o.ad)" : "Claude Code soruyor · \(o.ad)"
+        sohbet.append(SohbetMesaji(rol: .asistan, metin: "\(s.izin ? "🔐" : "❓") **\(baslik)**", terminalSorusu: s))
+        sohbetiKaydet()
+
+        let icerik = UNMutableNotificationContent()
+        icerik.title = baslik
+        let ayrinti = s.ayrinti.split(separator: "\n").suffix(2).joined(separator: " · ")
+        icerik.body = [ayrinti, s.soru].filter { !$0.isEmpty }.joined(separator: "\n")
+        icerik.sound = .default
+        icerik.userInfo = ["terminal": o.id, "terminalSorusu": s.id.uuidString]
+        // Evet/Hayır eylemleri yalnız klasik izin menüsünde (1. seçenek "Yes") anlamlı
+        if s.izin, s.secenekler.first?.metin.lowercased().hasPrefix("yes") == true {
+            icerik.categoryIdentifier = "terminal-izin"
+        }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id.uuidString, content: icerik, trigger: nil))
+    }
+
+    /// Sohbetteki ya da bildirimdeki cevap. `secim` nil = reddet (Esc).
+    func terminalSorusunuCevapla(_ soruId: UUID, secim: TerminalSorusu.Secenek?) {
+        guard let i = sohbet.lastIndex(where: { $0.terminalSorusu?.id == soruId }),
+              let s = sohbet[i].terminalSorusu, s.cevap == nil else { return }
+        let tamam = TerminalYonetici.shared.cevapla(s, secim: secim)
+        sohbet[i].terminalSorusu?.cevap = tamam ? (secim?.metin ?? "Reddedildi") : "geçersiz"
+        sohbetiKaydet()
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [soruId.uuidString])
+        kaydet(Olay(kaynak: .asistan, tur: "izin-cevabi", proje: s.proje,
+                    baslik: "\(s.soru) → \(tamam ? (secim?.metin ?? "Reddedildi") : "geçersiz (ekranda soru yoktu)")",
+                    detay: s.ayrinti))
     }
 
     /// Önceki çalışmada MacAsistan çöktüyse sohbete kısa not

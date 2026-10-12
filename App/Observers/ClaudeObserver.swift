@@ -14,6 +14,8 @@ final class ClaudeObserver {
 
     var onOlay: ((Olay) -> Void)?
     var onDegisim: (() -> Void)?
+    /// Claude Code kullanıcıdan bir şey bekliyor (session_id, notification_type, mesaj)
+    var onBildirim: ((String, String, String) -> Void)?
     private(set) var oturumlar: [String: Oturum] = [:]
     private var timer: Timer?
     private let katalog: ProjectCatalog
@@ -76,6 +78,8 @@ final class ClaudeObserver {
             o.sonYanit = yanit
             onOlay?(Olay(ts: ts, kaynak: .claude, tur: "yanit", proje: proje,
                          baslik: String(yanit.prefix(120)), detay: String(yanit.prefix(1500))))
+        case "Notification":
+            onBildirim?(sid, j["notification_type"] as? String ?? "", j["message"] as? String ?? "")
         case "SessionEnd":
             oturumlar[sid] = nil
             onOlay?(Olay(ts: ts, kaynak: .claude, tur: "oturum-bitti", proje: proje))

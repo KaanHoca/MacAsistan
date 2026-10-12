@@ -108,6 +108,24 @@ struct SohbetMesaji: Codable, Identifiable, Equatable {
     var ts: Date = .now
     /// Asistanın bu mesajda önerdiği, tek tıkla Claude Code'da başlatılabilecek işler
     var aksiyonlar: [AksiyonOnerisi]? = nil
+    /// Terminaldeki Claude Code'un sorduğu soru (izin vb.); cevap butonları buradan
+    var terminalSorusu: TerminalSorusu? = nil
+}
+
+/// Uygulama içi terminaldeki Claude Code'un ekranda beklettiği seçimli soru (çoğunlukla izin isteği)
+struct TerminalSorusu: Codable, Identifiable, Equatable {
+    struct Secenek: Codable, Equatable, Hashable {
+        var no: String          // ekrandaki numara; bu tuş gönderilerek seçilir
+        var metin: String
+    }
+    var id = UUID()
+    var oturum: String          // TerminalOturumu.id
+    var proje: String?
+    var izin: Bool              // notification_type == permission_prompt
+    var soru: String            // "Do you want to proceed?"
+    var ayrinti: String         // araç / komut (ekrandan)
+    var secenekler: [Secenek]
+    var cevap: String? = nil    // verilen cevap ya da "geçersiz"
 }
 
 struct AksiyonOnerisi: Codable, Identifiable, Equatable {

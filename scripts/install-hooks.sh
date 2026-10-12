@@ -16,7 +16,7 @@ cp "$S" "$S.macasistan-yedek-$(date +%Y%m%d%H%M%S)"
 tmp=$(mktemp)
 jq --arg cmd "$HOOK" '
   .hooks //= {} |
-  reduce ("SessionStart","UserPromptSubmit","Stop","SessionEnd") as $ev (.;
+  reduce ("SessionStart","UserPromptSubmit","Stop","SessionEnd","Notification") as $ev (.;
     .hooks[$ev] //= [] |
     if any(.hooks[$ev][]?.hooks[]?; .command == $cmd) then .
     else .hooks[$ev] += [{"hooks":[{"type":"command","command":$cmd}]}] end)

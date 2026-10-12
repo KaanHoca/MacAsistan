@@ -96,6 +96,7 @@ struct Balon: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(mesaj.aksiyonlar ?? []) { a in AksiyonKutusu(aksiyon: a, aksiyonAl: aksiyonAl) }
+                if let s = mesaj.terminalSorusu { TerminalSorusuKutusu(soru: s, cevaplanabilir: aksiyonAl != nil) }
             }
             .padding(10)
             .background(mesaj.rol == .sen ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12),
@@ -166,6 +167,63 @@ struct AksiyonKutusu: View {
         }
         return kabuk ? "Komutu \(yer) klasöründe yeni bir terminalde çalıştırır"
                      : "Bu isteği \(yer) klasöründe Claude Code ile yeni bir terminalde başlatır"
+    }
+}
+
+/// Terminaldeki Claude Code'un sorusu: ekrandaki ayrıntı + her seçenek için buton + reddet
+struct TerminalSorusuKutusu: View {
+    let soru: TerminalSorusu
+    var cevaplanabilir = true
+    @ObservedObject private var terminal = TerminalYonetici.shared
+
+    /// Soru hâlâ o terminalde bekliyor mu (terminalden cevaplandıysa ya da kapandıysa butonlar gizlenir)
+    private var gecerli: Bool {
+        terminal.oturumlar.first { $0.id == soru.oturum }?.soru?.id == soru.id
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !soru.ayrinti.isEmpty {
+                Text(soru.ayrinti).font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.black.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+            }
+            Text(soru.soru).font(.callout.weight(.medium))
+            if let c = soru.cevap {
+                Label(c == "geçersiz" ? "Gönderilmedi: ekranda bu soru artık yoktu" : "Cevap: \(c)",
+                      systemImage: c == "geçersiz" ? "exclamationmark.triangle" : "checkmark.circle.fill")
+                    .font(.caption).foregroundStyle(c == "geçersiz" ? .orange : .green)
+            } else if cevaplanabilir && gecerli {
+                ForEach(soru.secenekler, id: \.self) { s in
+                    Button { AppState.shared.terminalSorusunuCevapla(soru.id, secim: s) } label: {
+                        Text("\(s.no). \(s.metin)").lineLimit(2).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .controlSize(.small)
+                    .tint(s.no == "1" ? .orange : nil)
+                    .buttonStyle(.bordered)
+                }
+                HStack {
+                    Button("Reddet (Esc)", role: .destructive) { AppState.shared.terminalSorusunuCevapla(soru.id, secim: nil) }
+                        .controlSize(.small)
+                    Button("Terminale git") {
+                        TerminalYonetici.shared.secili = soru.oturum
+                        TerminalYonetici.shared.goster()
+                    }
+                    .controlSize(.small).buttonStyle(.link)
+                }
+            } else {
+                Text("Bu soru artık beklemiyor (terminalde cevaplanmış ya da kapanmış).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.blue.opacity(0.25)))
     }
 }
 
