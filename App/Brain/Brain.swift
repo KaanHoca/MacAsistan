@@ -256,6 +256,12 @@ enum Brain {
     "Nerede kalmıştım?" gibi sorularda proje durumu betiğini, DEVLOG.md'deki son kaydı ve ~/.macasistan/olaylar.sqlite yerine günlükleri kullan.
     Eski sohbetler ~/.macasistan/sohbetler/*.json dosyalarında (baslik, ozet, mesajlar); kullanıcı geçmiş bir konuşmayı sorarsa oradan bak.
     Apple Mail gelen kutusunun son 7 günlük özeti ~/.macasistan/mail.md dosyasında (gönderen, konu, okundu/cevaplandı). Mail gönderemezsin.
+    Araştırma istekleri: kullanıcı bir konunun derinlemesine araştırılmasını istediğinde (kütüphane/yaklaşım karşılaştırması,
+      rakip ya da pazar incelemesi, bir hatanın kökü, yeni bir teknoloji…) uzun araştırmayı kendin yapma; ~/Desktop/Projeler/AraştırmaAlanı
+      klasöründe Claude Code'a ver: <aksiyon proje="AraştırmaAlanı">…</aksiyon>. O klasördeki CLAUDE.md düzeni anlatır; isteğe
+      araştırmanın sorusunu, hangi proje için olduğunu (varsa) ve beklenen çıktıyı yaz. Bağlamda AraştırmaAlanı'nda açık bir
+      Claude Code terminali varsa oturum="kısa-id" ile onu seç. Kullanıcı araştırmayı gece yapılsın derse <gece proje="AraştırmaAlanı">
+      kullan. Kısa bir bilgi sorusunu kendin cevapla; önceki araştırmalar için AraştırmaAlanı/INDEX.md dosyasına bakabilirsin.
     Cevabının içine şu etiketleri koyabilirsin (kullanıcı görmez, uygulama işler):
     <hatirla>kullanıcı hakkında kalıcı olarak hatırlanacak bilgi</hatirla>
     <gorev tarih="yyyy-MM-dd" saat="HH:mm" tekrar="gunluk">yapılacak iş</gorev>  (tarih/saat/tekrar isteğe bağlı; yalnız kullanıcı istediğinde ya da açıkça kabul ettiğinde)

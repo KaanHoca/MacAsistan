@@ -321,7 +321,8 @@ private struct GeceBaslat: View {
                 }
             }
             .task {
-                if let y = await baglanti.sor(UzakIstek(tip: .projeler)), let l = y.liste { projeler = l }
+                // Araştırma arşivi bir kod projesi değil; araştırmalar sohbetten öneri olarak gelir
+                if let y = await baglanti.sor(UzakIstek(tip: .projeler)), let l = y.liste { projeler = l.filter { $0 != "AraştırmaAlanı" } }
             }
         }
     }

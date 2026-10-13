@@ -21,13 +21,16 @@ extension GeceAjani {
 
     nonisolated static func planIstegi(_ c: GeceCalismasi, tur: Int, klasor: URL, sinir: Double, isciModeli: String) -> String {
         let h = Paths.home.path
-        let projeler = c.projeler.map { p -> String in
+        let projeler = kodProjeleri(c).map { p -> String in
             var s = "- \(p): kopya \(klasor.path)/kopyalar/\(p)"
             let hafiza = "\(h)/.claude/projects/\(claudeKlasorAdi(Paths.projeler.appendingPathComponent(p).path))/memory"
             if FileManager.default.fileExists(atPath: hafiza) { s += "\n  Claude Code hafızası (kullanıcının kararları ve gerekçeleri): \(hafiza)" }
             return s
         }.joined(separator: "\n")
         let reddedilen = reddedilenlerMetni()
+        let arastirmaNotu = """
+        Araştırma arşivi: \(Paths.arastirma.path) (kullanıcının AraştırmaAlanı klasörü). Önceki araştırmalar \(Paths.arastirma.path)/INDEX.md dosyasında; aynı konuyu tekrar araştırtma, gerekiyorsa üzerine kurdur. 'arastirma' işlerinin çıktısı oraya, klasördeki CLAUDE.md düzenine göre yazılır.
+        """
         let rolAciklamasi = """
         Roller:
         - kesif: son değişikliklerdeki eksikleri bulur (hata yönetimi, uç durumlar, yarım kalmış işler, güvenlik, veri kaybı riski, performans, test eksikliği). Kod değiştirmez.
@@ -67,6 +70,8 @@ extension GeceAjani {
 
         \(rolAciklamasi)
 
+        \(arastirmaNotu)
+
         Kullanım: Claude aboneliğinin her 5 saatlik oturumunun en fazla \(oturumYuzdesi(sinir)) kadarı bu geceye ayrıldı; sınır dolunca oturum yenilenene kadar beklenir, sonra kalan işlere devam edilir. Gece şimdiye kadar ≈\(oturumYuzdesi(c.geceKullanimi ?? 0)) kullandı. İşçiler \(isciModeli) modeliyle çalışır; görev işleri en pahalısı, keşif/araştırma/sorgu en ucuzudur. Aynı anda en fazla bir derleme yapan iş (deney/gorev/inceleme) çalışır. Sabaha kalan süre ~\(Int(max(0, c.sabah.timeIntervalSinceNow) / 3600)) saat.
         \(reddedilen.isEmpty ? "" : "Kullanıcının daha önce reddettiği öneriler (tekrar önerme):\n\(reddedilen)\n")
         Her işin talimatı tek başına anlaşılır olmalı: işçi bu planı görmez. Hangi dosyalara bakacağını, neyi doğrulayacağını ve başarı ölçütünü yaz.
@@ -104,6 +109,11 @@ extension GeceAjani {
         Sen MacAsistan Gece Ajanı'nın bir işçisisin. Sabah kullanıcı bulgularını okuyacak.
         \(rol)
         \(ortakKurallar)
+        \(is_.rol == .arastirma || arastirmaMi(is_.proje) ? """
+        Araştırmanın çıktısını kullanıcının araştırma arşivine yaz: \(Paths.arastirma.path)
+        Önce oradaki CLAUDE.md (düzen) ve INDEX.md (önceki araştırmalar) dosyalarını oku ve düzene tam uy: kendi klasörünü aç, README.md'yi yaz, bitince INDEX.md'ye satır ekle (kaynak: gece). Aynı konu varsa üzerine kur. Oradaki mevcut dosyaları silemezsin; yalnız ekleme ve düzenleme yap.
+        Bulgularının kanıt alanına araştırma klasörünün yolunu yaz.
+        """ : "")
         İş klasörün: \(isKlasoru.path). İşe başlarken \(isKlasoru.path)/notlar.md dosyasını oluştur ve her önemli bulguda ona kısa bir satır ekle (bütçe ya da süre biterse yalnız bunlar kurtarılır).
         Sandbox içindesin; Xcode ve SwiftPM'in kendi iç sandbox'ları burada çalışmaz. Xcode ile derlerken şu bayrakları kullan:
         `xcodebuild … -derivedDataPath \(isKlasoru.path)/derived -IDEPackageSupportDisableManifestSandbox=1 -IDEPackageSupportDisablePluginExecutionSandbox=1 -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox' CODE_SIGNING_ALLOWED=NO` (iOS için `-sdk iphoneos` ya da simülatör). `swift build` için `--disable-sandbox` ekle.
@@ -115,7 +125,7 @@ extension GeceAjani {
 
     nonisolated static func isciIstegi(_ is_: GeceIsi, calisma c: GeceCalismasi, isKlasoru: URL, calismaKlasoru: URL) -> String {
         """
-        Proje: \(is_.proje) (çalışma kopyası: \(calismaKlasoru.path))
+        Proje: \(arastirmaMi(is_.proje) ? "yok (genel araştırma; kod kopyası yok, çıktı AraştırmaAlanı'na)" : "\(is_.proje) (çalışma kopyası: \(calismaKlasoru.path))")
         İş: \(is_.baslik)
 
         Talimat:

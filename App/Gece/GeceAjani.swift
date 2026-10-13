@@ -299,12 +299,22 @@ final class GeceAjani: ObservableObject {
         guard !p.contains("/"), FileManager.default.fileExists(atPath: Paths.projeler.appendingPathComponent(p).path) else {
             return .hata("\(p) projesi bulunamadı.")
         }
+        let n = Set((calisma?.isler ?? []).filter { $0.id.hasPrefix("s") }.map { $0.id.split(separator: "-")[0] }).count + 1
+        let gorevId = "s\(n)-1"
+        if Self.arastirmaMi(p) {
+            guncelle { c in
+                if !c.projeler.contains(p) { c.projeler.append(p) }
+                c.isler.append(GeceIsi(id: gorevId, rol: .arastirma, proje: p, baslik: o.baslik, talimat: o.metin))
+            }
+            gorevOnerileri.remove(at: i)
+            onerileriKaydet()
+            log("Sohbetten gelen araştırma çalışan geceye eklendi: \(o.baslik); sonucu AraştırmaAlanı'na yazılacak.", is: gorevId)
+            return .geceyeEklendi
+        }
         if !c.projeler.contains(p) {
             guard await projeKopyala(p, klasor) else { return .hata("\(p) kopyalanamadı.") }
             guncelle { $0.projeler.append(p) }
         }
-        let n = Set((calisma?.isler ?? []).filter { $0.id.hasPrefix("s") }.map { $0.id.split(separator: "-")[0] }).count + 1
-        let gorevId = "s\(n)-1"
         guncelle { c in
             c.isler.append(GeceIsi(id: gorevId, rol: .gorev, proje: p, baslik: o.baslik, talimat: o.metin))
             c.isler.append(GeceIsi(id: "s\(n)-2", rol: .inceleme, proje: p, baslik: "Gözden geçirme: \(o.baslik)",
@@ -315,6 +325,10 @@ final class GeceAjani: ObservableObject {
         log("Sohbetten gelen öneri çalışan geceye eklendi: \(o.baslik) (\(p)); ardından gözden geçirilecek.", is: gorevId)
         return .geceyeEklendi
     }
+
+    /// AraştırmaAlanı kopyalanmaz: araştırma işleri doğrudan gerçek klasöre yazar (yalnız oraya, silmeden)
+    nonisolated static func arastirmaMi(_ p: String) -> Bool { p == Paths.arastirmaAdi }
+    nonisolated static func kodProjeleri(_ c: GeceCalismasi) -> [String] { c.projeler.filter { !arastirmaMi($0) } }
 
     nonisolated static let incelemeTalimati = "Görev işçisinin yaptığı değişikliği eleştirel gözle incele (git diff gece-taban). Derle ve test et; hata, eksik ya da istenmeyen değişiklik varsa düzelt. Neyi neden değiştirdiğini yaz."
 
@@ -345,9 +359,12 @@ final class GeceAjani: ObservableObject {
     func baslat(projeler secilenProjeler: [String], gorev: String?, sabah: Date) -> String? {
         if calisma?.aktif == true { return "Zaten çalışan bir gece var." }
         // "İşleme al" ile işaretlenen sohbet önerileri bu gecenin görevine katılır, projeleri kendiliğinden seçilir
-        let isaretli = gorevOnerileri.filter(\.secili)
+        let tumIsaretli = gorevOnerileri.filter(\.secili)
+        // Araştırma önerileri görev metnine katılmaz; her biri ayrı araştırma işi olur
+        let arastirmalar = tumIsaretli.filter { $0.proje.map(Self.arastirmaMi) == true }
+        let isaretli = tumIsaretli.filter { $0.proje.map(Self.arastirmaMi) != true }
         var projeler = secilenProjeler
-        for p in isaretli.compactMap(\.proje) where !projeler.contains(p) { projeler.append(p) }
+        for p in tumIsaretli.compactMap(\.proje) where !projeler.contains(p) { projeler.append(p) }
         var gorev = gorev?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !isaretli.isEmpty {
             let liste = isaretli.enumerated().map { n, o in
@@ -374,6 +391,9 @@ final class GeceAjani: ObservableObject {
         calisma = GeceCalismasi(id: id, baslangic: .now, sabah: sabah, gorev: gorev.isEmpty ? nil : gorev,
                                 projeler: projeler, butce: ayar.butce)
         calisma?.oturumSiniri = ayar.oturumSiniri
+        calisma?.isler = arastirmalar.enumerated().map { n, o in
+            GeceIsi(id: "a\(n + 1)", rol: .arastirma, proje: Paths.arastirmaAdi, baslik: o.baslik, talimat: o.metin)
+        }
         secili = calisma
         olaylar = []
         ayar.sonProjeler = projeler
@@ -381,7 +401,7 @@ final class GeceAjani: ObservableObject {
         gecmisiYukle()
         log("Gece başladı: \(projeler.joined(separator: ", ")); sabah \(Tarih.saat.string(from: sabah)), 5 saatlik oturum başına sınır \(oturumYuzdesi(ayar.oturumSiniri)), işçi modeli \(ayar.isciModeli).")
         if let g = calisma?.gorev { log("Görev: \(g)") } else { log("Görev verilmedi; serbest araştırma yapılacak.") }
-        for o in isaretli { log("Sohbetten gelen öneri işleme alındı: \(o.baslik)\(o.proje.map { " (\($0))" } ?? "").") }
+        for o in tumIsaretli { log("Sohbetten gelen öneri işleme alındı: \(o.baslik)\(o.proje.map { " (\($0))" } ?? "").") }
         gorevOnerileri.removeAll(where: \.secili)
         onerileriKaydet()
         Task { await yurut() }
@@ -447,7 +467,10 @@ final class GeceAjani: ObservableObject {
     private func hazirlik(_ klasor: URL) async {
         guard let c = calisma else { return }
         var hazirlar: [String] = []
-        for p in c.projeler where await projeKopyala(p, klasor) { hazirlar.append(p) }
+        for p in c.projeler {
+            if Self.arastirmaMi(p) { hazirlar.append(p); continue }   // araştırma klasörü kopyalanmaz
+            if await projeKopyala(p, klasor) { hazirlar.append(p) }
+        }
         guncelle { $0.projeler = hazirlar; $0.not = nil }
     }
 
@@ -505,7 +528,7 @@ final class GeceAjani: ObservableObject {
                     break
                 }
                 // Serbest modda zaman kaldıysa: ilk turun bulgularına göre takip işleri
-                let ikinciTurOlur = c.gorev == nil && !c.isler.contains { $0.id.hasPrefix("t2-") }
+                let ikinciTurOlur = c.gorev == nil && !Self.kodProjeleri(c).isEmpty && !c.isler.contains { $0.id.hasPrefix("t2-") }
                     && c.sabah.timeIntervalSinceNow / 3600 > 1.5
                 if !siradaVar && !ikinciTurOlur { break }
                 if oturumDolu {
@@ -607,10 +630,16 @@ final class GeceAjani: ObservableObject {
             calismaKlasoru = isKlasoru.appendingPathComponent("kopya")
         }
         let taban = klasor.appendingPathComponent("kopyalar").appendingPathComponent(is_.proje)
+        let arastirmaProjesi = Self.arastirmaMi(is_.proje)
+        // Yalnız araştırma işçisi AraştırmaAlanı'na yazabilir (başka gerçek klasöre değil)
+        let arastirmaYazar = arastirmaProjesi || is_.rol == .arastirma
         let hazirHata = await Self.arkaPlanda { () -> String? in
             let fm = FileManager.default
             try? fm.createDirectory(at: isKlasoru, withIntermediateDirectories: true)
-            if is_.sonra == nil {
+            if arastirmaProjesi {
+                // Kod kopyası yok: işçi boş bir çalışma klasöründen AraştırmaAlanı'na yazar
+                try? fm.createDirectory(at: calismaKlasoru, withIntermediateDirectories: true)
+            } else if is_.sonra == nil {
                 try? fm.removeItem(at: calismaKlasoru)   // yarıda kalmış eski deneme
                 guard fm.fileExists(atPath: taban.path) else { return "Proje kopyası yok" }
                 let s = Self.komut("/bin/cp", ["-c", "-R", taban.path, calismaKlasoru.path])
@@ -635,24 +664,25 @@ final class GeceAjani: ObservableObject {
         let istek = Self.isciIstegi(is_, calisma: c, isKlasoru: isKlasoru, calismaKlasoru: calismaKlasoru)
         var s = await Self.claude(istek: istek, sistem: Self.isciSistemi(is_, isKlasoru: isKlasoru),
                                   model: is_.rol == .gorev ? ayar.yoneticiModeli : ayar.isciModeli,
-                                  cwd: calismaKlasoru, ekDizinler: [isKlasoru], sema: Self.isciSemasi,
+                                  cwd: calismaKlasoru, ekDizinler: [isKlasoru] + (arastirmaYazar ? [Paths.arastirma] : []), sema: Self.isciSemasi,
                                   butce: butce * 1.25, zamanAsimi: max(300, min(Self.sure(is_.rol), kalanSure)),
                                   gece: klasor,
                                   gunluk: isKlasoru.appendingPathComponent("gunluk.txt"),
                                   oturum: oturum, pidDosyasi: isKlasoru.appendingPathComponent("pid"),
-                                  surecler: surecler, olay: isciOlayi(id), kullanim: kullanimOlayi())
+                                  surecler: surecler, arastirmaYazabilir: arastirmaYazar, olay: isciOlayi(id), kullanim: kullanimOlayi())
         // Yapısal çıktı verilemediyse (şema uyuşmazlığı) aynı oturumu bir kez sürdürüp yalnız sonucu iste
         if !s.basarili, !durdurIstendi, !s.limit, s.hata?.contains("structured_output") == true || s.hata == "error_max_turns" {
             log("Sonucunu şemaya uygun veremedi (\(s.hata ?? "")); oturum bir kez sürdürülüp yalnız sonuç isteniyor.", is: id)
             let ek = await Self.claude(istek: "Çalışman bitti. Şimdi yalnızca bulgularını şemaya tam uyan yapısal çıktı olarak ver; yeni araştırma yapma. onem ve derleme alanlarında yalnız ASCII kodları kullan (yuksek, orta, dusuk; basarili, basarisiz, denenmedi).",
                                        sistem: Self.isciSistemi(is_, isKlasoru: isKlasoru),
                                        model: is_.rol == .gorev ? ayar.yoneticiModeli : ayar.isciModeli,
-                                       cwd: calismaKlasoru, ekDizinler: [isKlasoru], sema: Self.isciSemasi,
+                                       cwd: calismaKlasoru, ekDizinler: [isKlasoru] + (arastirmaYazar ? [Paths.arastirma] : []), sema: Self.isciSemasi,
                                        butce: max(0.3, butce * 0.2), zamanAsimi: 600,
                                        gece: klasor,
                                        gunluk: isKlasoru.appendingPathComponent("gunluk.txt"),
                                        oturum: oturum, pidDosyasi: isKlasoru.appendingPathComponent("pid"),
-                                       surecler: surecler, devam: true, olay: isciOlayi(id), kullanim: kullanimOlayi())
+                                       surecler: surecler, devam: true, arastirmaYazabilir: arastirmaYazar,
+                                       olay: isciOlayi(id), kullanim: kullanimOlayi())
             s.maliyet += ek.maliyet
             s.token += ek.token
             if ek.basarili { s.basarili = true; s.yapisalVeri = ek.yapisalVeri; s.hata = nil }
@@ -716,11 +746,18 @@ final class GeceAjani: ObservableObject {
         guard let klasor, let c = calisma, !c.projeler.isEmpty else { return }
         guncelle { $0.not = tur == 1 ? "Gece planlanıyor" : "İlk turun bulgularına göre takip işleri planlanıyor" }
 
+        let kod = Self.kodProjeleri(c)
+        // Yalnız sohbetten gelen araştırmalar varsa planlanacak bir şey yok
+        if tur == 1, c.gorev == nil, kod.isEmpty {
+            guncelle { $0.not = nil }
+            log("Yalnız sohbetten gelen araştırmalar var; planlama gerekmiyor.")
+            return
+        }
         // Tek projede görev: planlayıcıya gerek yok
-        if tur == 1, let g = c.gorev, c.projeler.count == 1 {
-            let p = c.projeler[0]
+        if tur == 1, let g = c.gorev, kod.count == 1 {
+            let p = kod[0]
             guncelle { c in
-                c.isler = [
+                c.isler += [
                     GeceIsi(id: "t1-1", rol: .gorev, proje: p, baslik: String(g.prefix(80)), talimat: g),
                     GeceIsi(id: "t1-2", rol: .inceleme, proje: p, baslik: "Görevin gözden geçirilmesi",
                             talimat: Self.incelemeTalimati,
@@ -1179,7 +1216,7 @@ extension GeceAjani {
     }
 
     /// İşçilerin çalıştığı macOS sandbox profili
-    nonisolated static func profil(_ gece: URL) -> String {
+    nonisolated static func profil(_ gece: URL, arastirma: Bool = false) -> String {
         let h = Paths.home.path
         func kac(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
         // Gece klasöründe yalnız işlerin klasörleri yazılabilir; taban kopyalar ve calisma.json işçiye kapalı.
@@ -1188,7 +1225,8 @@ extension GeceAjani {
         // araçlar önbelleklerini isler/_araclar altına yazar (ortamDegiskenleri)
         let isler = gece.appendingPathComponent("isler").path
         // SwiftPM manifest tanılama (.dia) dosyalarını sabit olarak buraya yazıyor; önbellek veritabanı kapalı kalır
-        let yazilabilir = [isler, "\(h)/.claude/todos", "\(h)/.claude/statsig", "\(h)/.claude/debug",
+        let arastirmaYolu = Paths.arastirma.path
+        let yazilabilir = (arastirma ? [arastirmaYolu] : []) + [isler, "\(h)/.claude/todos", "\(h)/.claude/statsig", "\(h)/.claude/debug",
                            "\(h)/Library/Caches/org.swift.swiftpm/manifests/ManifestLoading"]
         // ~/.claude/projects altında yalnız bu gecenin oturum kayıtları
         let oturumlar = "^" + NSRegularExpression.escapedPattern(for: "\(h)/.claude/projects/\(claudeKlasorAdi(gece.path))")
@@ -1208,6 +1246,15 @@ extension GeceAjani {
           \(yazilabilir.map { "(subpath \"\(kac($0))\")" }.joined(separator: "\n  "))
           (regex #"\(oturumlar)"))
         (deny file-write* (regex #"^\(NSRegularExpression.escapedPattern(for: isler))/[^/]+/(pid|yama\\.diff|sonuc\\.json)$"))
+        \(arastirma ? """
+        ; AraştırmaAlanı: yeni dosya yazılır ve düzenlenir, mevcutlar silinemez. Orada açılan Claude Code terminallerini
+        ; etkileyen denetim dosyaları (.claude/, .mcp.json, .git, .vscode, .envrc… ve her düzeydeki CLAUDE.md) yazılamaz
+        (deny file-write-unlink (subpath "\(kac(arastirmaYolu))"))
+        ; Claude'un yazma aracının geçici dosyaları (ad.tmp.<pid>.<hex>) silinebilsin, artık kalmasın
+        (allow file-write-unlink (regex #"^\(NSRegularExpression.escapedPattern(for: arastirmaYolu))/.*\\.tmp\\.[0-9]+\\.[0-9a-f]+$"))
+        (deny file-write* (regex #"^\(NSRegularExpression.escapedPattern(for: arastirmaYolu))(/.*)?/\\.[^/]+(/|$)")
+          (regex #"^\(NSRegularExpression.escapedPattern(for: arastirmaYolu))(/.*)?/(CLAUDE|AGENTS)(\\.local)?\\.md$"))
+        """ : "")
         ; Claude Code hafıza notları gündüz oturumlarına bağlam olarak girer: yazılamaz
         (deny file-write* (regex #"^\(NSRegularExpression.escapedPattern(for: h))/\\.claude/projects/[^/]+/memory(/|$)"))
         ; Gizli anahtarlar okunamaz
@@ -1308,12 +1355,13 @@ extension GeceAjani {
     nonisolated static func claude(istek: String, sistem: String, model: String, cwd: URL, ekDizinler: [URL],
                                    sema: String, butce: Double, zamanAsimi: TimeInterval, gece: URL, gunluk: URL,
                                    oturum: String, pidDosyasi: URL, surecler: SurecListesi, devam: Bool = false,
+                                   arastirmaYazabilir: Bool = false,
                                    olay: @escaping @Sendable (String) -> Void = { _ in },
                                    kullanim: @escaping @Sendable (Kullanim) -> Void = { _ in }) async -> Calisma {
         guard let claude = ClaudeRunner.yol else {
             return Calisma(basarili: false, maliyet: 0, token: 0, hata: "claude bulunamadı", limit: false)
         }
-        var args = ["-p", profil(gece), claude, "-p", "--output-format", "stream-json", "--verbose", "--model", model,
+        var args = ["-p", profil(gece, arastirma: arastirmaYazabilir), claude, "-p", "--output-format", "stream-json", "--verbose", "--model", model,
                     "--strict-mcp-config", "--setting-sources", "", "--permission-mode", "bypassPermissions",
                     devam ? "--resume" : "--session-id", oturum, "--append-system-prompt", sistem, "--json-schema", sema,
                     "--max-budget-usd", String(format: "%.2f", butce)]

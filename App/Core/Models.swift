@@ -22,6 +22,12 @@ enum Paths {
     static let toparlamaRaporu = hafiza.appendingPathComponent("toparlama.md")
     static let hafizaYedek = hafiza.appendingPathComponent("yedek")
     static let projeler = home.appendingPathComponent("Desktop/Projeler")
+    /// Kullanıcının araştırma arşivi. Finder adı ayrışık Unicode (NFD) olabilir; diskteki asıl adı kullanılır.
+    static let arastirmaAdi = "AraştırmaAlanı"
+    static var arastirma: URL {
+        let icerik = (try? FileManager.default.contentsOfDirectory(atPath: projeler.path)) ?? []
+        return projeler.appendingPathComponent(icerik.first { $0 == arastirmaAdi } ?? arastirmaAdi)
+    }
     static let sonDevlog = projeler.appendingPathComponent("SON-DEVLOG.md")
 
     static func hazirla() {

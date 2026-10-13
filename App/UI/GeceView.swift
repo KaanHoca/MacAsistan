@@ -127,7 +127,7 @@ private struct BaslatKutusu: View {
             }
         }
         .onAppear {
-            projeler = YeniTerminalMenusu.projeAdlari()
+            projeler = YeniTerminalMenusu.projeAdlari().filter { $0 != Paths.arastirmaAdi }
             secilen = Set(gece.ayar.sonProjeler.filter(projeler.contains))
             sabah = gece.varsayilanSabah()
         }
