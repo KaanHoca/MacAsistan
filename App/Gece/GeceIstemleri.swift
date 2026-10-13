@@ -105,7 +105,9 @@ extension GeceAjani {
         \(rol)
         \(ortakKurallar)
         İş klasörün: \(isKlasoru.path). İşe başlarken \(isKlasoru.path)/notlar.md dosyasını oluştur ve her önemli bulguda ona kısa bir satır ekle (bütçe ya da süre biterse yalnız bunlar kurtarılır).
-        Xcode ile derlerken `-derivedDataPath \(isKlasoru.path)/derived` kullan; iOS için imzasız derle (CODE_SIGNING_ALLOWED=NO).
+        Sandbox içindesin; Xcode ve SwiftPM'in kendi iç sandbox'ları burada çalışmaz. Xcode ile derlerken şu bayrakları kullan:
+        `xcodebuild … -derivedDataPath \(isKlasoru.path)/derived -IDEPackageSupportDisableManifestSandbox=1 -IDEPackageSupportDisablePluginExecutionSandbox=1 -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox' CODE_SIGNING_ALLOWED=NO` (iOS için `-sdk iphoneos` ya da simülatör). `swift build` için `--disable-sandbox` ekle.
+        Ev klasöründeki önbelleklere yazamazsın; npm, gradle, pip gibi araçların önbellekleri ortam değişkenleriyle iş klasörüne yönlendirildi.
         Bulgular kanıtlı ve somut olsun; emin olmadığını "emin değilim" diye belirt. Genel geçer tavsiye verme.
         Son cevabın yapısal çıktı olmalı. bulgular içindeki tur: eksik | iyilestirme | sorgu | arastirma | gorev.
         """
