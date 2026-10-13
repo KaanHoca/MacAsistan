@@ -48,8 +48,8 @@ struct GeceEkrani: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(g.not ?? g.durum.rawValue).font(.callout)
                             if let gorev = g.gorev { Text("Görev: \(gorev)").font(.caption).lineLimit(3) }
-                            ProgressView(value: min(g.harcanan, g.butce), total: g.butce) {
-                                Text("$\(String(format: "%.2f", g.harcanan)) / $\(Int(g.butce)) · sabah \(g.sabah.formatted(date: .omitted, time: .shortened))")
+                            ProgressView(value: min(g.buOturumda, g.oturumSiniri ?? 0.5), total: g.oturumSiniri ?? 0.5) {
+                                Text("\(g.oturumMetni ?? "Oturum kullanımı ölçülüyor…") · sabah \(g.sabah.formatted(date: .omitted, time: .shortened))")
                                     .font(.caption).monospacedDigit()
                             }
                         }
@@ -59,7 +59,7 @@ struct GeceEkrani: View {
                 if let r = g.rapor {
                     Section("Sabah raporu") {
                         Text(r.ozet)
-                        Text("\(g.isler.filter { $0.durum == .bitti }.count) iş · $\(String(format: "%.2f", g.harcanan))\(g.not.map { " · \($0)" } ?? "")")
+                        Text("\(g.isler.filter { $0.durum == .bitti }.count) iş · \(g.kullanimMetni)\(g.not.map { " · \($0)" } ?? "")")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     ForEach(GeceOnerisi.Tur.allCases, id: \.self) { t in
@@ -77,10 +77,8 @@ struct GeceEkrani: View {
                     NavigationLink { GeceGunlukEkrani(gece: g) } label: {
                         Label("Günlük: adım adım ne yapıldı", systemImage: "list.bullet.rectangle")
                     }
-                    if let h = g.kullanimHafta {
-                        Text("Abonelik: 5 saatlik %\(Int(((g.kullanim5s ?? 0) * 100).rounded())) · haftalık %\(Int((h * 100).rounded()))")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("Gecenin toplamı: \(g.kullanimMetni)\(g.kullanimHafta.map { " · haftalık \(oturumYuzdesi($0))" } ?? "")")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if !g.isler.isEmpty {
                     Section("İşler") {
@@ -252,7 +250,7 @@ private struct GeceBaslat: View {
                 Section {
                     DatePicker("Sabah", selection: $sabah)
                 } footer: {
-                    Text("Mac şarjda ve kapağı açık kalmalı. Bütçe Mac'teki Gece ayarından gelir.")
+                    Text("Mac şarjda ve kapağı açık kalmalı. Oturum sınırı Mac'teki Gece ayarından gelir.")
                 }
             }
             .navigationTitle("Bu geceyi başlat")

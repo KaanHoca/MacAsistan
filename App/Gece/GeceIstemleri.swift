@@ -19,7 +19,7 @@ extension GeceAjani {
     \(ortakKurallar)
     """
 
-    nonisolated static func planIstegi(_ c: GeceCalismasi, tur: Int, klasor: URL, kalan: Double, isciModeli: String) -> String {
+    nonisolated static func planIstegi(_ c: GeceCalismasi, tur: Int, klasor: URL, sinir: Double, isciModeli: String) -> String {
         let h = Paths.home.path
         let projeler = c.projeler.map { p -> String in
             var s = "- \(p): kopya \(klasor.path)/kopyalar/\(p)"
@@ -67,7 +67,7 @@ extension GeceAjani {
 
         \(rolAciklamasi)
 
-        Bütçe: bu tur için kalan yaklaşık $\(String(format: "%.1f", kalan)) (API eşdeğeri). İşçiler \(isciModeli) modeliyle çalışır; tipik maliyetler: kesif/arastirma/sorgu ~$0,5-1,5, deney ~$1-3, gorev ~$3-8. Aynı anda en fazla bir derleme yapan iş (deney/gorev/inceleme) çalışır. Sabaha kalan süre ~\(Int(max(0, c.sabah.timeIntervalSinceNow) / 3600)) saat.
+        Kullanım: Claude aboneliğinin her 5 saatlik oturumunun en fazla \(oturumYuzdesi(sinir)) kadarı bu geceye ayrıldı; sınır dolunca oturum yenilenene kadar beklenir, sonra kalan işlere devam edilir. Gece şimdiye kadar ≈\(oturumYuzdesi(c.geceKullanimi ?? 0)) kullandı. İşçiler \(isciModeli) modeliyle çalışır; görev işleri en pahalısı, keşif/araştırma/sorgu en ucuzudur. Aynı anda en fazla bir derleme yapan iş (deney/gorev/inceleme) çalışır. Sabaha kalan süre ~\(Int(max(0, c.sabah.timeIntervalSinceNow) / 3600)) saat.
         \(reddedilen.isEmpty ? "" : "Kullanıcının daha önce reddettiği öneriler (tekrar önerme):\n\(reddedilen)\n")
         Her işin talimatı tek başına anlaşılır olmalı: işçi bu planı görmez. Hangi dosyalara bakacağını, neyi doğrulayacağını ve başarı ölçütünü yaz.
         İşleri önem sırasına göre listele; bütçe biterse sondakiler atlanır.

@@ -116,8 +116,46 @@ struct GeceCalismasi: Codable, Identifiable, Hashable {
     /// Abonelik kullanımı (0-1): 5 saatlik pencere ve haftalık; işçilerin akışındaki rate_limit_event'ten
     var kullanim5s: Double? = nil
     var kullanimHafta: Double? = nil
+    /// Bütçe: her 5 saatlik oturumun en fazla bu kadarı (0-1). Dolar (butce) yalnız işçi başına güvenlik tavanı.
+    var oturumSiniri: Double? = nil
+    /// Gecenin toplam harcadığı oturum payı (1 = bir tam 5 saatlik oturum); oturum yenilendikçe birikir
+    var geceKullanimi: Double? = nil
+    /// Şu anki oturumda gece başladığında (ya da oturum yenilenince) ölçülen kullanım
+    var pencereBaslangici: Double? = nil
+    var pencereSifirlanma: Date? = nil
 
     var aktif: Bool { durum.aktif }
+
+    /// Gecenin şu anki 5 saatlik oturumda harcadığı pay
+    var buOturumda: Double { max(0, (kullanim5s ?? 0) - (pencereBaslangici ?? kullanim5s ?? 0)) }
+
+    /// "≈%12 oturum": gecenin toplam kullandığı 5 saatlik oturum payı
+    var kullanimMetni: String { geceKullanimi.map { "≈\(oturumYuzdesi($0)) oturum" } ?? "oturum payı ölçülmedi" }
+
+    /// Şu anki oturum: gecenin bu oturumdaki payı / sınır, oturumun toplam doluluğu ve yenilenme saati
+    var oturumMetni: String? {
+        guard let bes = kullanim5s else { return nil }
+        var m = "Bu oturumda \(oturumYuzdesi(buOturumda)) / \(oturumYuzdesi(oturumSiniri ?? 0.5)) · oturum \(oturumYuzdesi(bes)) dolu"
+        if let r = pencereSifirlanma {
+            let b = DateFormatter(); b.dateFormat = "HH:mm"
+            m += ", \(b.string(from: r))'de yenilenir"
+        }
+        return m
+    }
+
+    /// Bir işin maliyetinin oturum payı karşılığı (gecenin ölçülen toplamıyla orantılanır; yaklaşık)
+    func oturumPayi(_ maliyet: Double) -> Double? {
+        guard harcanan > 0.05, let g = geceKullanimi, g > 0 else { return nil }
+        return maliyet / harcanan * g
+    }
+}
+
+/// Oturum payını "%2", "%0,4" biçiminde yazar
+func oturumYuzdesi(_ d: Double) -> String {
+    let y = d * 100
+    let ondalik = (y * 10).rounded() / 10
+    if y >= 10 || ondalik == ondalik.rounded() { return "%\(Int(y.rounded()))" }
+    return "%" + String(format: "%.1f", ondalik).replacingOccurrences(of: ".", with: ",")
 }
 
 /// Gece günlüğünün bir satırı: ne zaman, hangi iş (nil = yönetici), tek cümle

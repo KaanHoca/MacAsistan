@@ -26,6 +26,8 @@ final class GeceAjani: ObservableObject {
         var sabahSaat = 7
         var sabahDakika = 30
         var sonProjeler: [String] = []
+        /// Her 5 saatlik oturumun en fazla bu kadarı (0-1); "ölçülü" = yarısı
+        var oturumSiniri = 0.5
 
         init() {}
         init(from decoder: Decoder) throws {
@@ -38,6 +40,7 @@ final class GeceAjani: ObservableObject {
             sabahSaat = try c.decodeIfPresent(Int.self, forKey: .sabahSaat) ?? v.sabahSaat
             sabahDakika = try c.decodeIfPresent(Int.self, forKey: .sabahDakika) ?? v.sabahDakika
             sonProjeler = try c.decodeIfPresent([String].self, forKey: .sonProjeler) ?? v.sonProjeler
+            oturumSiniri = try c.decodeIfPresent(Double.self, forKey: .oturumSiniri) ?? v.oturumSiniri
         }
     }
 
@@ -60,9 +63,8 @@ final class GeceAjani: ObservableObject {
     private var durdurIstendi = false
     private var limitDoldu = false
     private var yurutuluyor = false
-    /// Çalışan işlere ayrılmış bütçe (bitince harcanan gerçek maliyetle değişir)
-    private var ayrilan: [String: Double] = [:]
     private var zamanlayici: Timer?
+    private var oturumBekleniyor = false
 
     private struct Reddedilen: Codable { var proje: String; var baslik: String; var tarih: Date }
 
@@ -163,27 +165,52 @@ final class GeceAjani: ObservableObject {
         { metin in DispatchQueue.main.async { MainActor.assumeIsolated { GeceAjani.shared.log(metin, is: isId) } } }
     }
 
-    nonisolated private func kullanimOlayi() -> @Sendable (Double?, Double?, Bool) -> Void {
-        { bes, hafta, red in DispatchQueue.main.async { MainActor.assumeIsolated { GeceAjani.shared.kullanimGeldi(bes, hafta, red) } } }
+    nonisolated private func kullanimOlayi() -> @Sendable (Kullanim) -> Void {
+        { k in DispatchQueue.main.async { MainActor.assumeIsolated { GeceAjani.shared.kullanimGeldi(k) } } }
     }
 
-    /// Abonelik kullanımı: değişince günlüğe yaz; haftalık %90'a ulaşınca gündüze pay kalsın diye yeni iş başlatma
-    private func kullanimGeldi(_ bes: Double?, _ hafta: Double?, _ red: Bool) {
+    /// Abonelik kullanımı geldi: gecenin oturum payını biriktir, değişince günlüğe yaz;
+    /// haftalık sınıra ulaşınca gündüze pay kalsın diye yeni iş başlatma
+    private func kullanimGeldi(_ k: Kullanim) {
         guard let c = calisma, c.aktif else { return }
-        let eskiBes = c.kullanim5s, eskiHafta = c.kullanimHafta
-        guncelle { $0.kullanim5s = bes ?? $0.kullanim5s; $0.kullanimHafta = hafta ?? $0.kullanimHafta }
-        func yuzde(_ d: Double?) -> String { d.map { "%\(Int(($0 * 100).rounded()))" } ?? "?" }
-        let degisti = eskiBes == nil || eskiHafta == nil || abs((bes ?? 0) - (eskiBes ?? 0)) >= 0.05
-            || abs((hafta ?? 0) - (eskiHafta ?? 0)) >= 0.02
-        if degisti { log("Abonelik kullanımı: 5 saatlik pencere \(yuzde(bes)), haftalık \(yuzde(hafta)).") }
-        if red, !limitDoldu {
+        func saat(_ d: Date?) -> String { d.map { Tarih.saat.string(from: $0) } ?? "?" }
+        if let bes = k.bes {
+            if let r = k.sifirlanma, let eski = c.pencereSifirlanma, abs(r.timeIntervalSince(eski)) < 120 {
+                // Aynı oturum: artış gecenin
+                let artis = max(0, bes - (c.kullanim5s ?? bes))
+                guncelle { $0.geceKullanimi = ($0.geceKullanimi ?? 0) + artis; $0.kullanim5s = bes }
+            } else if c.pencereSifirlanma == nil {
+                guncelle { $0.geceKullanimi = $0.geceKullanimi ?? 0; $0.pencereBaslangici = bes; $0.kullanim5s = bes
+                           $0.pencereSifirlanma = k.sifirlanma }
+                log("Ölçüm: 5 saatlik oturum şu an \(oturumYuzdesi(bes)) dolu, \(saat(k.sifirlanma))'de yenilenecek; haftalık \(k.hafta.map(oturumYuzdesi) ?? "?").")
+            } else {
+                // Oturum yenilendi: yeni oturumdaki kullanımın tamamı gecenin sayılır
+                guncelle { $0.geceKullanimi = ($0.geceKullanimi ?? 0) + bes; $0.pencereBaslangici = 0; $0.kullanim5s = bes
+                           $0.pencereSifirlanma = k.sifirlanma }
+                log("5 saatlik oturum yenilendi (şu an \(oturumYuzdesi(bes)) dolu, \(saat(k.sifirlanma))'de yeniden yenilenecek).")
+            }
+        }
+        if let h = k.hafta {
+            let eski = c.kullanimHafta
+            guncelle { $0.kullanimHafta = h }
+            if let eski, h - eski >= 0.02 { log("Haftalık kullanım \(oturumYuzdesi(h)) oldu.") }
+        }
+        if let c2 = calisma, let eskiOturum = c.kullanim5s, let bes = k.bes, bes - eskiOturum >= 0.05 {
+            log("Bu gece şu ana kadar oturumun \(oturumYuzdesi(c2.geceKullanimi ?? 0)) kadarını kullandı (bu oturumda \(oturumYuzdesi(c2.buOturumda))).")
+        }
+        if k.reddedildi, !limitDoldu {
             limitDoldu = true
             log("Kullanım limiti doldu; yeni iş başlatılmıyor.")
-        } else if let h = hafta, h >= Self.haftalikSinir, !limitDoldu {
+        } else if let h = k.hafta, h >= Self.haftalikSinir, !limitDoldu {
             limitDoldu = true
-            guncelle { $0.not = "Haftalık kullanım \(yuzde(h)); gündüze pay kalsın diye yeni iş başlatılmıyor" }
-            log("Haftalık kullanım \(yuzde(h)) oldu; gündüze pay kalsın diye yeni iş başlatılmıyor.")
+            guncelle { $0.not = "Haftalık kullanım \(oturumYuzdesi(h)); gündüze pay kalsın diye yeni iş başlatılmıyor" }
+            log("Haftalık kullanım \(oturumYuzdesi(h)) oldu; gündüze pay kalsın diye yeni iş başlatılmıyor.")
         }
+    }
+
+    /// Çok ucuz bir çağrıyla (haiku, araçsız) güncel oturum kullanımını ölç
+    private func olc() async {
+        if let k = await Self.kullanimOlc() { kullanimGeldi(k) }
     }
 
     /// Haftalık abonelik kullanımı bu orana ulaşınca yeni iş başlatılmaz
@@ -249,12 +276,13 @@ final class GeceAjani: ObservableObject {
         let g = gorev?.trimmingCharacters(in: .whitespacesAndNewlines)
         calisma = GeceCalismasi(id: id, baslangic: .now, sabah: sabah, gorev: (g?.isEmpty ?? true) ? nil : g,
                                 projeler: projeler, butce: ayar.butce)
+        calisma?.oturumSiniri = ayar.oturumSiniri
         secili = calisma
         olaylar = []
         ayar.sonProjeler = projeler
         kaydet()
         gecmisiYukle()
-        log("Gece başladı: \(projeler.joined(separator: ", ")); sabah \(Tarih.saat.string(from: sabah)), bütçe $\(Int(ayar.butce)), işçi modeli \(ayar.isciModeli).")
+        log("Gece başladı: \(projeler.joined(separator: ", ")); sabah \(Tarih.saat.string(from: sabah)), 5 saatlik oturum başına sınır \(oturumYuzdesi(ayar.oturumSiniri)), işçi modeli \(ayar.isciModeli).")
         if let g = calisma?.gorev { log("Görev: \(g)") } else { log("Görev verilmedi; serbest araştırma yapılacak.") }
         Task { await yurut() }
         return nil
@@ -278,6 +306,7 @@ final class GeceAjani: ObservableObject {
         durdurIstendi = false
         limitDoldu = false
         uyanikTut(true)
+        await olc()
 
         if calisma?.durum == .hazirlaniyor {
             await hazirlik(klasor)
@@ -297,6 +326,7 @@ final class GeceAjani: ObservableObject {
         }
         if calisma?.durum == .raporYaziliyor {
             await raporYaz()
+            await olc()
             let erken = durdurIstendi
             guncelle { c in
                 c.durum = .bitti
@@ -305,7 +335,7 @@ final class GeceAjani: ObservableObject {
                 if erken { c.bildirildi = true }
             }
             if let c = calisma {
-                log("Gece bitti: \(c.isler.filter { $0.durum == .bitti }.count)/\(c.isler.count) iş tamamlandı, $\(String(format: "%.2f", c.harcanan)) harcandı.")
+                log("Gece bitti: \(c.isler.filter { $0.durum == .bitti }.count)/\(c.isler.count) iş tamamlandı; toplam 5 saatlik oturumun ≈\(oturumYuzdesi(c.geceKullanimi ?? 0)) kadarı kullanıldı.")
             }
             sabahKontrol()
         }
@@ -344,7 +374,8 @@ final class GeceAjani: ObservableObject {
             guard let c = calisma else { return }
             let calisanlar = c.isler.filter { $0.durum == .calisiyor }
             let zamanVar = Date.now < c.sabah.addingTimeInterval(-20 * 60)
-            let butceVar = kalanButce >= 0.4
+            // Kullanım oranları yüzde birimlerinde geliyor; kayan nokta artığı (0,00999…) sınırı kaçırmasın
+            let oturumDolu = c.buOturumda >= (c.oturumSiniri ?? ayar.oturumSiniri) - 0.0005 || (c.kullanim5s ?? 0) >= 0.97
             let diskVar = Self.bosDiskGB >= 8
 
             // Bağımlı olduğu iş başarısızsa atla
@@ -355,7 +386,7 @@ final class GeceAjani: ObservableObject {
                 }
             }
 
-            if zamanVar, butceVar, !limitDoldu, calisanlar.count < max(1, ayar.esZamanli),
+            if zamanVar, !oturumDolu, !limitDoldu, calisanlar.count < max(1, ayar.esZamanli),
                let sec = secilebilir(c, calisanlar: calisanlar, diskVar: diskVar) {
                 let id = sec.id
                 isGuncelle(id) { $0.durum = .calisiyor; $0.baslangic = .now; $0.hata = nil }
@@ -365,22 +396,22 @@ final class GeceAjani: ObservableObject {
 
             if calisanlar.isEmpty {
                 let siradaVar = calisma?.isler.contains { $0.durum == .sirada } ?? false
-                if !zamanVar || !butceVar || limitDoldu {
-                    if siradaVar {
-                        if !zamanVar { log("Sabaha 20 dakikadan az kaldı; yeni iş başlatılmıyor.") }
-                        else if !butceVar { log("Bütçe doldu ($\(String(format: "%.2f", c.harcanan)) / $\(Int(c.butce))); yeni iş başlatılmıyor.") }
-                    }
+                if !zamanVar || limitDoldu {
+                    if siradaVar, !zamanVar { log("Sabaha 20 dakikadan az kaldı; yeni iş başlatılmıyor.") }
+                    break
+                }
+                // Serbest modda zaman kaldıysa: ilk turun bulgularına göre takip işleri
+                let ikinciTurOlur = c.gorev == nil && !c.isler.contains { $0.id.hasPrefix("t2-") }
+                    && c.sabah.timeIntervalSinceNow / 3600 > 1.5
+                if !siradaVar && !ikinciTurOlur { break }
+                if oturumDolu {
+                    if await oturumuBekle() { continue }
                     break
                 }
                 if !siradaVar {
-                    // Serbest modda bütçe ve zaman kaldıysa: ilk turun bulgularına göre takip işleri
-                    let ikinciTurYapildi = c.isler.contains { $0.id.hasPrefix("t2-") }
-                    let kalanSaat = c.sabah.timeIntervalSinceNow / 3600
-                    if c.gorev == nil, !ikinciTurYapildi, kalanButce > c.butce * 0.25, kalanSaat > 1.5 {
-                        log("İlk tur bitti; bütçe ve zaman kaldığı için takip işleri planlanıyor.")
-                        await planla(tur: 2)
-                        if calisma?.isler.contains(where: { $0.durum == .sirada }) == true { continue }
-                    }
+                    log("İlk tur bitti; oturumda pay ve zaman kaldığı için takip işleri planlanıyor.")
+                    await planla(tur: 2)
+                    if calisma?.isler.contains(where: { $0.durum == .sirada }) == true { continue }
                     break
                 }
                 if !diskVar {
@@ -407,14 +438,37 @@ final class GeceAjani: ObservableObject {
         }
     }
 
-    private var kalanButce: Double {
-        guard let c = calisma else { return 0 }
-        return c.butce - c.harcanan - ayrilan.values.reduce(0, +) - raporPayi
+    /// Bu oturumda sınır doldu: oturum sabahtan önce yenilenecekse bekle (true = döngü sürsün), yenilenmeyecekse false
+    private func oturumuBekle() async -> Bool {
+        guard let c = calisma else { return false }
+        let sinir = c.oturumSiniri ?? ayar.oturumSiniri
+        guard let yenilenme = c.pencereSifirlanma, yenilenme < c.sabah.addingTimeInterval(-30 * 60) else {
+            log("Bu oturumun \(oturumYuzdesi(c.buOturumda)) kadarı kullanıldı (sınır \(oturumYuzdesi(sinir))) ve oturum sabahtan önce yenilenmiyor; yeni iş başlatılmıyor.")
+            return false
+        }
+        if !oturumBekleniyor {
+            oturumBekleniyor = true
+            guncelle { $0.not = "Oturum sınırı doldu; \(Tarih.saat.string(from: yenilenme))'de devam edilecek" }
+            log("Bu oturumun \(oturumYuzdesi(c.buOturumda)) kadarı kullanıldı (sınır \(oturumYuzdesi(sinir))); oturum \(Tarih.saat.string(from: yenilenme))'de yenilenince devam edilecek.")
+        }
+        if Date.now > yenilenme.addingTimeInterval(60) {
+            await olc()
+            if let c2 = calisma, c2.buOturumda < sinir - 0.0005, (c2.kullanim5s ?? 0) < 0.97 {
+                oturumBekleniyor = false
+                guncelle { $0.not = nil }
+                log("Oturum yenilendi; işlere devam ediliyor.")
+                return true
+            }
+            await bekle(300)   // ölçüm henüz yeni oturumu göstermiyor
+        } else {
+            await bekle(30)
+        }
+        return true
     }
 
-    private var raporPayi: Double {
-        guard let c = calisma else { return 0 }
-        return max(0.6, c.butce * 0.06)
+    /// Durdur düğmesine çabuk tepki vermek için kısa parçalarla bekler
+    private func bekle(_ saniye: Int) async {
+        for _ in 0..<max(1, saniye / 5) where !durdurIstendi { try? await Task.sleep(for: .seconds(5)) }
     }
 
     private static func tavan(_ r: GeceIsi.Rol) -> Double {
@@ -466,14 +520,14 @@ final class GeceAjani: ObservableObject {
             return
         }
 
-        let butce = max(0.4, min(c.butce * Self.tavan(is_.rol), kalanButce))
-        ayrilan[id] = butce
+        // İşçi başına dolar tavanı: tek bir işçinin kontrolden çıkmasına karşı güvenlik payı (ekranda gösterilmez)
+        let butce = max(0.4, c.butce * Self.tavan(is_.rol))
         let kalanSure = c.sabah.timeIntervalSinceNow - 15 * 60
         let oturum = UUID().uuidString
         isGuncelle(id) { $0.oturum = oturum }
 
         let model = is_.rol == .gorev ? ayar.yoneticiModeli : ayar.isciModeli
-        log("Başladı: \(is_.rol.ad) / \(is_.proje) — \(is_.baslik) (\(model), bütçe $\(String(format: "%.2f", butce))\(is_.sonra.map { ", \($0) işinin kopyasında" } ?? "")).", is: id)
+        log("Başladı: \(is_.rol.ad) / \(is_.proje) — \(is_.baslik) (\(model)\(is_.sonra.map { ", \($0) işinin kopyasında" } ?? "")).", is: id)
         let istek = Self.isciIstegi(is_, calisma: c, isKlasoru: isKlasoru, calismaKlasoru: calismaKlasoru)
         var s = await Self.claude(istek: istek, sistem: Self.isciSistemi(is_, isKlasoru: isKlasoru),
                                   model: is_.rol == .gorev ? ayar.yoneticiModeli : ayar.isciModeli,
@@ -499,7 +553,6 @@ final class GeceAjani: ObservableObject {
             s.token += ek.token
             if ek.basarili { s.basarili = true; s.yapisalVeri = ek.yapisalVeri; s.hata = nil }
         }
-        ayrilan[id] = nil
 
         // Yama: kopyadaki tüm değişiklikler (gece-taban'a göre)
         let profil = Self.profil(klasor)
@@ -539,14 +592,15 @@ final class GeceAjani: ObservableObject {
         }
         guncelle { $0.harcanan += s.maliyet; $0.token += s.token }
         let sure = Int(Date.now.timeIntervalSince(calisma?.isler.first { $0.id == id }?.baslangic ?? .now) / 60)
+        let pay = calisma?.oturumPayi(s.maliyet).map { ", ≈\(oturumYuzdesi($0)) oturum" } ?? ""
         if basarili {
             var parca = ["\(bulgular.count) bulgu"]
             if let y = yamaSatir { parca.append("\(y) satır değişiklik") }
             if let d = Self.derlemeAdi(s.yapisal?["derleme"] as? String) { parca.append("derleme \(d)") }
             if !s.basarili { parca.append("yapısal sonuç yerine notlar kurtarıldı") }
-            log("Bitti (\(sure) dk, $\(String(format: "%.2f", s.maliyet))): \(parca.joined(separator: ", ")).", is: id)
+            log("Bitti (\(sure) dk\(pay)): \(parca.joined(separator: ", ")).", is: id)
         } else {
-            log("Başarısız (\(sure) dk, $\(String(format: "%.2f", s.maliyet))): \(durdurIstendi ? "durduruldu" : s.hata ?? "sonuç yok").", is: id)
+            log("Başarısız (\(sure) dk\(pay)): \(durdurIstendi ? "durduruldu" : s.hata ?? "sonuç yok").", is: id)
         }
         if s.limit { log("Kullanım limitine takıldı; yeni iş başlatılmıyor.", is: id) }
     }
@@ -573,7 +627,7 @@ final class GeceAjani: ObservableObject {
             return
         }
 
-        let istek = Self.planIstegi(c, tur: tur, klasor: klasor, kalan: kalanButce, isciModeli: ayar.isciModeli)
+        let istek = Self.planIstegi(c, tur: tur, klasor: klasor, sinir: c.oturumSiniri ?? ayar.oturumSiniri, isciModeli: ayar.isciModeli)
         let butce = min(2.5, max(0.5, c.butce * 0.1))
         let oturum = UUID().uuidString
         log("Yönetici (\(ayar.yoneticiModeli)) projeleri inceleyip \(tur == 1 ? "geceyi" : "takip işlerini") planlıyor.")
@@ -588,7 +642,7 @@ final class GeceAjani: ObservableObject {
 
         guard let liste = s.yapisal?["isler"] as? [[String: Any]], !liste.isEmpty else {
             guncelle { $0.not = "Plan çıkarılamadı: \(s.hata ?? "boş plan")" }
-            log("Plan çıkarılamadı ($\(String(format: "%.2f", s.maliyet))): \(s.hata ?? "boş plan").")
+            log("Plan çıkarılamadı: \(s.hata ?? "boş plan").")
             return
         }
         if let d = s.yapisal?["dusunce"] as? String {
@@ -608,7 +662,7 @@ final class GeceAjani: ObservableObject {
         let kimlikler = Set(yeniler.map(\.id))
         for i in yeniler.indices where yeniler[i].sonra.map({ !kimlikler.contains($0) }) == true { yeniler[i].sonra = nil }
         guncelle { $0.isler += yeniler; $0.not = nil }
-        log("Plan hazır ($\(String(format: "%.2f", s.maliyet))): \(yeniler.count) iş sıraya alındı.")
+        log("Plan hazır: \(yeniler.count) iş sıraya alındı.")
         for y in yeniler {
             log("Planlandı: \(y.rol.ad) / \(y.proje) — \(y.baslik)\(y.sonra.map { " (\($0) bittikten sonra)" } ?? "").", is: y.id)
         }
@@ -997,6 +1051,58 @@ extension GeceAjani {
         "shutdown", "reboot", "defaults write", "security", "crontab", "brew",
     ].map { "Bash(\($0):*)" }
 
+    /// Akıştaki rate_limit_event: 5 saatlik oturum ve haftalık kullanım (0-1), oturumun yenilenme zamanı
+    struct Kullanim: Sendable {
+        var bes: Double?
+        var hafta: Double?
+        var sifirlanma: Date?
+        var reddedildi: Bool
+
+        init(_ j: [String: Any]) {
+            let bilgi = j["rate_limit_info"] as? [String: Any] ?? [:]
+            let pencereler = bilgi["unifiedWindows"] as? [String: Any] ?? [:]
+            let besSaat = pencereler["five_hour"] as? [String: Any]
+            bes = besSaat?["utilization"] as? Double
+            hafta = (pencereler["seven_day"] as? [String: Any])?["utilization"] as? Double
+            sifirlanma = (besSaat?["resetsAt"] as? Double).map { Date(timeIntervalSince1970: $0) }
+            reddedildi = (bilgi["status"] as? String) == "rejected"
+        }
+    }
+
+    /// Güncel kullanımı ölçer: araçsız tek bir haiku çağrısı (maliyeti ihmal edilebilir), akıştaki ilk kullanım olayı
+    nonisolated static func kullanimOlc() async -> Kullanim? {
+        guard let claude = ClaudeRunner.yol else { return nil }
+        return await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: claude)
+                p.arguments = ["-p", "--output-format", "stream-json", "--verbose", "--model", "haiku", "--strict-mcp-config",
+                               "--setting-sources", "", "--tools", "", "--no-session-persistence", "--max-budget-usd", "0.05"]
+                p.currentDirectoryURL = Paths.root
+                var env = ProcessInfo.processInfo.environment
+                env["MACASISTAN_BRAIN"] = "1"
+                p.environment = env
+                let girdi = Pipe(), cikti = Pipe()
+                p.standardInput = girdi
+                p.standardOutput = cikti
+                p.standardError = FileHandle.nullDevice
+                do { try p.run() } catch { cont.resume(returning: nil); return }
+                try? girdi.fileHandleForWriting.write(contentsOf: Data("Yalnızca tamam yaz.".utf8))
+                try? girdi.fileHandleForWriting.close()
+                let bekci = DispatchWorkItem { if p.isRunning { p.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: bekci)
+                let veri = cikti.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                bekci.cancel()
+                let k = veri.split(separator: 0x0A).lazy
+                    .compactMap { try? JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] }
+                    .first { $0["type"] as? String == "rate_limit_event" }
+                    .map(Kullanim.init)
+                cont.resume(returning: k)
+            }
+        }
+    }
+
     struct Calisma: Sendable {
         var basarili: Bool
         var yapisal: [String: Any]? { yapisalVeri.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
@@ -1013,7 +1119,7 @@ extension GeceAjani {
                                    sema: String, butce: Double, zamanAsimi: TimeInterval, gece: URL, gunluk: URL,
                                    oturum: String, pidDosyasi: URL, surecler: SurecListesi, devam: Bool = false,
                                    olay: @escaping @Sendable (String) -> Void = { _ in },
-                                   kullanim: @escaping @Sendable (Double?, Double?, Bool) -> Void = { _, _, _ in }) async -> Calisma {
+                                   kullanim: @escaping @Sendable (Kullanim) -> Void = { _ in }) async -> Calisma {
         guard let claude = ClaudeRunner.yol else {
             return Calisma(basarili: false, maliyet: 0, token: 0, hata: "claude bulunamadı", limit: false)
         }
@@ -1076,13 +1182,9 @@ extension GeceAjani {
                         switch j["type"] as? String {
                         case "result": sonucOlayi = j
                         case "rate_limit_event":
-                            let bilgi = j["rate_limit_info"] as? [String: Any] ?? [:]
-                            let pencereler = bilgi["unifiedWindows"] as? [String: Any] ?? [:]
-                            let bes = (pencereler["five_hour"] as? [String: Any])?["utilization"] as? Double
-                            let hafta = (pencereler["seven_day"] as? [String: Any])?["utilization"] as? Double
-                            let red = (bilgi["status"] as? String) == "rejected"
-                            if red { reddedildi = true }
-                            kullanim(bes, hafta, red)
+                            let k = Kullanim(j)
+                            if k.reddedildi { reddedildi = true }
+                            kullanim(k)
                         default:
                             for c in olayCumleleri(j, cwd: cwd, gece: gece) { olay(c) }
                         }

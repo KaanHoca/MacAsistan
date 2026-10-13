@@ -84,11 +84,11 @@ private struct BaslatKutusu: View {
                 DatePicker("Sabah", selection: $sabah, displayedComponents: [.date, .hourAndMinute])
                     .frame(width: 260)
                 HStack(spacing: 6) {
-                    Text("Bütçe")
-                    Slider(value: $gece.ayar.butce, in: 3...60, step: 1).frame(width: 140)
-                    Text("$\(Int(gece.ayar.butce))").monospacedDigit().frame(width: 34, alignment: .leading)
+                    Text("Oturum sınırı")
+                    Slider(value: $gece.ayar.oturumSiniri, in: 0.1...1, step: 0.1).frame(width: 140)
+                    Text(oturumYuzdesi(gece.ayar.oturumSiniri)).monospacedDigit().frame(width: 44, alignment: .leading)
                 }
-                .help("API eşdeğeri maliyet. Max 5x aboneliğinde 15 civarı, bir 5 saatlik kullanım penceresinin yaklaşık yarısıdır.")
+                .help("Gece, Claude aboneliğinin her 5 saatlik oturumunun en fazla bu kadarını kullanır. Sınır dolunca oturum yenilenene kadar bekler, sonra devam eder. Haftalık kullanım %\(Int(GeceAjani.haftalikSinir * 100))'a ulaşırsa yeni iş başlatmaz.")
             }
             .padding(.top, 4)
 
@@ -136,14 +136,13 @@ private struct CalismaDurumu: View {
             if let g = c.gorev { Text("Görev: \(g)").font(.callout).lineLimit(3) }
             Text("Projeler: \(c.projeler.joined(separator: ", ")) · sabah \(Tarih.saat.string(from: c.sabah))")
                 .font(.caption).foregroundStyle(.secondary)
-            ProgressView(value: min(c.harcanan, c.butce), total: c.butce) {
-                Text("Bütçe: $\(String(format: "%.2f", c.harcanan)) / $\(Int(c.butce)) · \(c.token.formatted()) token")
-                    .font(.caption).monospacedDigit()
+            let sinir = c.oturumSiniri ?? 0.5
+            ProgressView(value: min(c.buOturumda, sinir), total: sinir) {
+                Text(c.oturumMetni ?? "Oturum kullanımı ölçülüyor…").font(.caption).monospacedDigit()
             }
-            if let h = c.kullanimHafta {
-                Text("Abonelik: 5 saatlik pencere %\(Int(((c.kullanim5s ?? 0) * 100).rounded())) · haftalık %\(Int((h * 100).rounded())) (haftalık %\(Int(GeceAjani.haftalikSinir * 100))'a ulaşınca yeni iş başlatılmaz)")
-                    .font(.caption).foregroundStyle(h >= GeceAjani.haftalikSinir ? .orange : .secondary).monospacedDigit()
-            }
+            Text("Gecenin toplamı: \(c.kullanimMetni)\(c.kullanimHafta.map { " · haftalık \(oturumYuzdesi($0))" } ?? "") · \(c.token.formatted()) token")
+                .font(.caption).monospacedDigit()
+                .foregroundStyle((c.kullanimHafta ?? 0) >= GeceAjani.haftalikSinir ? .orange : .secondary)
         }
         .confirmationDialog("Gece Ajanı durdurulsun mu?", isPresented: $durdurSor) {
             Button("Durdur ve rapor yaz", role: .destructive) { gece.durdur() }
@@ -172,8 +171,8 @@ private struct IsListesi: View {
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
                             durumEtiketi(is_)
-                            if is_.maliyet > 0 {
-                                Text("$\(String(format: "%.2f", is_.maliyet))").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                            if let pay = c.oturumPayi(is_.maliyet), is_.maliyet > 0 {
+                                Text("≈\(oturumYuzdesi(pay)) oturum").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                             }
                         }
                     }
@@ -182,7 +181,7 @@ private struct IsListesi: View {
             }
             .padding(.top, 6)
         } label: {
-            Label("İşler (\(c.isler.filter { $0.durum == .bitti }.count)/\(c.isler.count)) · $\(String(format: "%.2f", c.harcanan))",
+            Label("İşler (\(c.isler.filter { $0.durum == .bitti }.count)/\(c.isler.count)) · \(c.kullanimMetni)",
                   systemImage: "person.3")
                 .font(.headline)
         }
@@ -215,7 +214,7 @@ private struct RaporGorunumu: View {
         VStack(alignment: .leading, spacing: 14) {
             PanoKutu(baslik: "Sabah raporu", ikon: "sun.horizon") {
                 Text(rapor.ozet).font(.title3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                Text("\(GeceView.ad(c.id)) · \(c.isler.filter { $0.durum == .bitti }.count) iş · $\(String(format: "%.2f", c.harcanan))\(c.not.map { " · \($0)" } ?? "")")
+                Text("\(GeceView.ad(c.id)) · \(c.isler.filter { $0.durum == .bitti }.count) iş · \(c.kullanimMetni)\(c.not.map { " · \($0)" } ?? "")")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(GeceOnerisi.Tur.allCases, id: \.self) { t in
