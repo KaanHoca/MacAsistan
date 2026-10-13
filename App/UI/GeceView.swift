@@ -8,14 +8,23 @@ struct GeceView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 ust
+                // Son gece arşivlendiyse önce yeni geceyi başlatma kutusu
+                let arsivde = gece.secili?.arsivlendi != nil
+                if gece.calisma?.aktif != true && (gece.secili == nil || arsivde) { BaslatKutusu() }
                 if let c = gece.secili {
                     if c.aktif { CalismaDurumu(c: c) }
-                    if let r = c.rapor { RaporGorunumu(c: c, rapor: r) }
-                    else if !c.aktif { Text(c.not ?? "Bu gece rapor üretilmedi.").foregroundStyle(.secondary) }
+                    if c.arsivlendi != nil {
+                        ArsivKarti(c: c)
+                    } else if let r = c.rapor {
+                        RaporGorunumu(c: c, rapor: r)
+                    } else if !c.aktif {
+                        Text(c.not ?? "Bu gece rapor üretilmedi.").foregroundStyle(.secondary)
+                        ArsivleDugmesi(c: c)
+                    }
                     if !c.isler.isEmpty { IsListesi(c: c) }
                     GunlukGorunumu(c: c)
                 }
-                if gece.calisma?.aktif != true { BaslatKutusu() }
+                if gece.calisma?.aktif != true && gece.secili != nil && !arsivde { BaslatKutusu() }
             }
             .padding(20)
         }
@@ -212,10 +221,16 @@ private struct RaporGorunumu: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            PanoKutu(baslik: "Sabah raporu", ikon: "sun.horizon") {
-                Text(rapor.ozet).font(.title3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                Text("\(GeceView.ad(c.id)) · \(c.isler.filter { $0.durum == .bitti }.count) iş · \(c.kullanimMetni)\(c.not.map { " · \($0)" } ?? "")")
-                    .font(.caption).foregroundStyle(.secondary)
+            if c.arsivlendi == nil {
+                PanoKutu(baslik: "Sabah raporu", ikon: "sun.horizon") {
+                    Text(rapor.ozet).font(.title3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("\(GeceView.ad(c.id)) · \(c.isler.filter { $0.durum == .bitti }.count) iş · \(c.kullanimMetni)\(c.not.map { " · \($0)" } ?? "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        if !c.aktif { ArsivleDugmesi(c: c) }
+                    }
+                }
             }
             ForEach(GeceOnerisi.Tur.allCases, id: \.self) { t in
                 let l = rapor.oneriler.filter { $0.tur == t }
@@ -405,5 +420,62 @@ private struct GunlukGorunumu: View {
         if isId == "plan" { return "Planlayıcı" }
         guard let i = c.isler.first(where: { $0.id == isId }) else { return isId }
         return "\(isId) \(i.rol.ad)"
+    }
+}
+
+// MARK: - Arşiv
+
+/// "Özetle ve Arşivle": gecenin kısa özeti hafızaya yazılır, gece arşive geçer, kopyalar silinir
+private struct ArsivleDugmesi: View {
+    @ObservedObject private var gece = GeceAjani.shared
+    let c: GeceCalismasi
+    @State private var sor = false
+    @State private var hata: String?
+
+    private var kararsiz: Int { c.rapor?.oneriler.filter { $0.karar == nil }.count ?? 0 }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let hata { Text(hata).font(.caption).foregroundStyle(.red) }
+            Button { sor = true } label: {
+                if gece.arsivlenenler.contains(c.id) {
+                    HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Özetleniyor…") }
+                } else {
+                    Label("Özetle ve Arşivle", systemImage: "archivebox")
+                }
+            }
+            .disabled(gece.arsivlenenler.contains(c.id))
+        }
+        .confirmationDialog("Bu gece özetlenip arşivlensin mi?", isPresented: $sor) {
+            Button("Özetle ve Arşivle") { Task { hata = await gece.arsivle(c.id) } }
+        } message: {
+            Text((kararsiz > 0 ? "Karar vermediğin \(kararsiz) madde reddedilmeden arşive geçer. " : "")
+                 + "Proje kopyaları ve derleme çıktıları silinir; rapor, yamalar, özet ve günlük saklanır. Özet MacAsistan'ın hafızasına da yazılır.")
+        }
+    }
+}
+
+/// Arşivlenmiş gece: özet ve istenirse rapor
+private struct ArsivKarti: View {
+    let c: GeceCalismasi
+    @State private var raporAcik = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PanoKutu(baslik: "Arşivlendi · \(GeceView.ad(c.id))", ikon: "archivebox") {
+                Text(c.arsivOzeti ?? "").fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if let r = c.rapor {
+                    let o = r.oneriler
+                    Text("\(o.filter { $0.karar == .uygulandi }.count) uygulandı · \(o.filter { $0.karar == .reddedildi }.count) reddedildi · \(o.filter { $0.karar == nil }.count) karar verilmedi · \(c.kullanimMetni)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let r = c.rapor {
+                DisclosureGroup("Raporu göster", isExpanded: $raporAcik) {
+                    RaporGorunumu(c: c, rapor: r).padding(.top, 6)
+                }
+                .padding(.horizontal, 4)
+            }
+        }
     }
 }

@@ -351,6 +351,11 @@ final class UzakSunucu {
             case "konus": GeceAjani.shared.konus(o, gece: gece); tamam()
             default: hata("Bilinmeyen işlem")
             }
+        case .geceArsivle:
+            guard let gece = istek.gece else { return hata("Gece yok") }
+            Task {
+                if let h = await GeceAjani.shared.arsivle(gece) { hata(h) } else { tamam() }
+            }
         case .geceGunlugu:
             guard let gece = istek.gece else { return hata("Gece yok") }
             gonder(UzakYanit(tip: .veri, istekId: id, geceOlaylari: Array(GeceAjani.olaylariOku(gece).suffix(1500))), i)

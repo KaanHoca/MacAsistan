@@ -126,7 +126,7 @@ struct UzakIstek: Codable {
         // Ben
         case ben, benKaydet, ayarlarKaydet
         // Gece Ajanı
-        case geceBaslat, geceDurdur, geceKarar, geceYama, geceGunlugu
+        case geceBaslat, geceDurdur, geceKarar, geceYama, geceGunlugu, geceArsivle
     }
     var tip: Tip
     var istekId: String? = nil

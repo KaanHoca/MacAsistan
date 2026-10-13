@@ -123,6 +123,9 @@ struct GeceCalismasi: Codable, Identifiable, Hashable {
     /// Şu anki oturumda gece başladığında (ya da oturum yenilenince) ölçülen kullanım
     var pencereBaslangici: Double? = nil
     var pencereSifirlanma: Date? = nil
+    /// "Özetle ve Arşivle": arşivlenme anı ve gecenin kısa özeti (kopyalar silinir; rapor, yamalar, günlük kalır)
+    var arsivlendi: Date? = nil
+    var arsivOzeti: String? = nil
 
     var aktif: Bool { durum.aktif }
 

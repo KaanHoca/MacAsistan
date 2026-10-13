@@ -14,7 +14,7 @@ struct GeceKarti: View {
                             Text("Çalışıyor · \(g.isler.filter { $0.durum == .bitti }.count)/\(g.isler.count) iş").font(.callout.weight(.semibold))
                             Text(g.not ?? g.durum.rawValue).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
-                    } else if let g, let r = g.rapor, g.baslangic > .now.addingTimeInterval(-36 * 3600) {
+                    } else if let g, let r = g.rapor, g.arsivlendi == nil, g.baslangic > .now.addingTimeInterval(-36 * 3600) {
                         let bekleyen = r.oneriler.filter { $0.karar == nil }.count
                         VStack(alignment: .leading, spacing: 2) {
                             Text(bekleyen > 0 ? "Rapor hazır · \(bekleyen) madde bekliyor" : "Rapor okundu").font(.callout.weight(.semibold))
@@ -37,6 +37,8 @@ struct GeceEkrani: View {
     @EnvironmentObject var baglanti: Baglanti
     @State private var baslatAcik = false
     @State private var durdurSor = false
+    @State private var arsivSor = false
+    @State private var arsivleniyor = false
 
     private var g: GeceCalismasi? { baglanti.veri?.gece }
 
@@ -56,11 +58,30 @@ struct GeceEkrani: View {
                         Button("Durdur ve rapor yaz", role: .destructive) { durdurSor = true }
                     }
                 }
+                if g.arsivlendi != nil {
+                    Section("Arşivlendi") {
+                        Text(g.arsivOzeti ?? "")
+                        if let o = g.rapor?.oneriler {
+                            Text("\(o.filter { $0.karar == .uygulandi }.count) uygulandı · \(o.filter { $0.karar == .reddedildi }.count) reddedildi · \(o.filter { $0.karar == nil }.count) karar verilmedi")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if let r = g.rapor {
-                    Section("Sabah raporu") {
+                    Section(g.arsivlendi == nil ? "Sabah raporu" : "Arşivlenen rapor") {
                         Text(r.ozet)
                         Text("\(g.isler.filter { $0.durum == .bitti }.count) iş · \(g.kullanimMetni)\(g.not.map { " · \($0)" } ?? "")")
                             .font(.caption).foregroundStyle(.secondary)
+                        if g.arsivlendi == nil && !g.aktif {
+                            Button { arsivSor = true } label: {
+                                if arsivleniyor {
+                                    HStack { ProgressView(); Text("Özetleniyor…") }
+                                } else {
+                                    Label("Özetle ve Arşivle", systemImage: "archivebox")
+                                }
+                            }
+                            .disabled(arsivleniyor)
+                        }
                     }
                     ForEach(GeceOnerisi.Tur.allCases, id: \.self) { t in
                         let l = r.oneriler.filter { $0.tur == t }
@@ -113,6 +134,19 @@ struct GeceEkrani: View {
             }
         }
         .sheet(isPresented: $baslatAcik) { GeceBaslat() }
+        .confirmationDialog("Bu gece özetlenip arşivlensin mi?", isPresented: $arsivSor, titleVisibility: .visible) {
+            Button("Özetle ve Arşivle") {
+                guard let id = g?.id else { return }
+                arsivleniyor = true
+                Task {
+                    _ = await baglanti.calistir(UzakIstek(tip: .geceArsivle, gece: id))
+                    arsivleniyor = false
+                }
+            }
+        } message: {
+            let k = g?.rapor?.oneriler.filter { $0.karar == nil }.count ?? 0
+            Text((k > 0 ? "Karar vermediğin \(k) madde reddedilmeden arşive geçer. " : "") + "Mac'teki proje kopyaları silinir; rapor, yamalar ve günlük saklanır.")
+        }
         .confirmationDialog("Gece Ajanı durdurulsun mu?", isPresented: $durdurSor, titleVisibility: .visible) {
             Button("Durdur", role: .destructive) { baglanti.yap(UzakIstek(tip: .geceDurdur), tekrarla: false) }
         } message: { Text("Çalışan işçiler sonlandırılır; bitmiş işlerden rapor yazılır.") }

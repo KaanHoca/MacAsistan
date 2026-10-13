@@ -252,7 +252,7 @@ final class GeceAjani: ObservableObject {
         return tur == kIOPMACPowerKey
     }
 
-    static var bosDiskGB: Double {
+    nonisolated static var bosDiskGB: Double {
         let v = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return Double(v?.volumeAvailableCapacityForImportantUsage ?? 0) / 1_073_741_824
     }
@@ -850,6 +850,91 @@ final class GeceAjani: ObservableObject {
         log("Sohbete taşındı: \(o.baslik).", gece: gece)
         AppState.shared.sekme = .sohbet
         AppState.shared.gonder(m)
+    }
+
+    /// Arşivlenmekte olan geceler (düğmede bekleme göstergesi)
+    @Published private(set) var arsivlenenler: Set<String> = []
+
+    /// "Özetle ve Arşivle": gecenin kısa özetini çıkarır (hafızaya da yazar), geceyi arşive alır ve disk yeri
+    /// kaplayan kopyaları siler. Rapor, yamalar, özet ve günlük saklanır. Hata metni döner.
+    func arsivle(_ gece: String) async -> String? {
+        guard var g = gece == calisma?.id ? calisma : Self.oku(gece) else { return "Gece bulunamadı." }
+        if g.aktif { return "Gece sürüyor; önce durdur." }
+        if g.arsivlendi != nil { return nil }
+        arsivlenenler.insert(gece)
+        defer { arsivlenenler.remove(gece) }
+
+        let oneriler = g.rapor?.oneriler ?? []
+        let uygulanan = oneriler.filter { $0.karar == .uygulandi }
+        let reddedilen = oneriler.filter { $0.karar == .reddedildi }
+        let kararsiz = oneriler.filter { $0.karar == nil }
+        func liste(_ l: [GeceOnerisi]) -> String {
+            l.isEmpty ? "yok" : l.map { "- [\($0.tur.ad), \($0.proje), \($0.onem)] \($0.baslik): \($0.aciklama.prefix(300))" }.joined(separator: "\n")
+        }
+        let istek = """
+        MacAsistan Gece Ajanı'nın bir gecesini, kullanıcının sonradan hatırlayacağı kısa bir arşiv notuna çevir.
+        3-6 madde, düz metin, her madde tek cümle. Şunları kapsa: gecenin ne üzerinde çalıştığı ve en önemli sonucu;
+        kullanıcının uyguladıkları; reddettikleri; karar vermeden bıraktıklarından sonradan dönmeye değer olanlar (en fazla 2).
+        Yorum ya da öneri ekleme. Türkçe yaz, Türkçe karakterleri (ş, ç, ö, ü, ğ, ı, İ) mutlaka koru.
+        Dikkat: gecenin bütün değişiklikleri (commit'ler dahil) projelerin yalıtılmış kopyalarında yapıldı. Gerçek projeye yalnız
+        "Uygulananlar" listesindekiler geçti. Kopyada yapılanı gerçek projede yapılmış gibi yazma ("kopyada denendi" de).
+
+        Gece: \(GeceAjani.gunAdi(g.id)); projeler: \(g.projeler.joined(separator: ", ")); \(g.gorev.map { "görev: \($0)" } ?? "serbest araştırma")
+        Rapor özeti: \(g.rapor?.ozet ?? "rapor yok")
+        Uygulananlar:
+        \(liste(uygulanan))
+        Reddedilenler:
+        \(liste(reddedilen))
+        Karar verilmeden kalanlar:
+        \(liste(kararsiz))
+        """
+        var ozet = (try? await ClaudeRunner.calistir(istek: istek, model: ayar.isciModeli, zamanAsimi: 180))?.metin
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if ozet?.isEmpty ?? true {
+            // Claude'a ulaşılamazsa sayılarla düz özet
+            ozet = """
+            - \(g.projeler.joined(separator: ", ")) üzerinde \(g.gorev == nil ? "serbest araştırma" : "görev") yapıldı; \(g.isler.filter { $0.durum == .bitti }.count) iş tamamlandı.
+            - \(uygulanan.count) öneri uygulandı, \(reddedilen.count) öneri reddedildi, \(kararsiz.count) öneri karar verilmeden arşivlendi.
+            """
+        }
+        let metin = ozet ?? ""
+
+        // Önce kaydet (temizlik yarıda kalsa da arşiv durumu kaybolmasın)
+        g.arsivlendi = .now
+        g.arsivOzeti = metin
+        kaydetGece(g)
+        let klasor = Self.kok.appendingPathComponent(gece)
+        try? "# Gece arşivi — \(GeceAjani.gunAdi(gece))\n\n\(metin)\n".write(to: klasor.appendingPathComponent("ozet.md"), atomically: true, encoding: .utf8)
+        Memory.gunlugeEkle("Gece Ajanı arşivi (\(GeceAjani.gunAdi(gece)), \(g.projeler.joined(separator: ", "))):\n\(metin)")
+        log("Özetlendi ve arşivlendi: \(uygulanan.count) uygulandı, \(reddedilen.count) reddedildi, \(kararsiz.count) karar verilmeden kaldı.", gece: gece)
+
+        let bosalan = await Self.arkaPlanda { Self.kopyalariSil(klasor) }
+        log("Temizlendi: proje kopyaları ve derleme çıktıları silindi (\(bosalan) MB boşaldı); rapor, yamalar, özet ve günlük saklandı.", gece: gece)
+        return nil
+    }
+
+    /// Gecenin kopyalarını ve araç önbelleklerini siler; boşalan yeri (MB, APFS klonları paylaşıldığı için yaklaşık) döner
+    nonisolated static func kopyalariSil(_ gece: URL) -> Int {
+        let fm = FileManager.default
+        let once = bosDiskGB
+        try? fm.removeItem(at: gece.appendingPathComponent("kopyalar"))
+        for is_ in (try? fm.contentsOfDirectory(at: gece.appendingPathComponent("isler"), includingPropertiesForKeys: nil)) ?? [] {
+            if is_.lastPathComponent == "_araclar" { try? fm.removeItem(at: is_); continue }
+            for alt in ["kopya", "derived"] { try? fm.removeItem(at: is_.appendingPathComponent(alt)) }
+            // İşçinin iş klasörüne bıraktığı geçici dosyalar (ör. taşıdığı klasörler); sonuç dosyaları kalır
+            let kalanlar: Set<String> = ["yama.diff", "sonuc.json", "gunluk.txt", "notlar.md"]
+            for d in (try? fm.contentsOfDirectory(at: is_, includingPropertiesForKeys: nil)) ?? [] where !kalanlar.contains(d.lastPathComponent) {
+                try? fm.removeItem(at: d)
+            }
+        }
+        return max(0, Int(((bosDiskGB - once) * 1024).rounded()))
+    }
+
+    nonisolated static func gunAdi(_ id: String) -> String {
+        let b = DateFormatter(); b.dateFormat = "yyyy-MM-dd_HHmm"
+        guard let t = b.date(from: id) else { return id }
+        let g = DateFormatter(); g.locale = Locale(identifier: "tr_TR"); g.dateFormat = "d MMMM EEEE"
+        return g.string(from: t)
     }
 
     private func kaydetGece(_ g: GeceCalismasi) {
