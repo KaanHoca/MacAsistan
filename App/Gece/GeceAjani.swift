@@ -50,6 +50,9 @@ final class GeceAjani: ObservableObject {
     @Published var ayar = Ayar() { didSet { JSONDosya.yaz(Self.ayarDosyasi, ayar) } }
     /// Gösterilen gece (varsayılan: son gece)
     @Published var secili: GeceCalismasi?
+    /// Sohbetten gelen gece görevi önerileri (gece/gorev-onerileri.json)
+    @Published private(set) var gorevOnerileri: [GeceGorevOnerisi] = []
+    private static var onerilerDosyasi: URL { kok.appendingPathComponent("gorev-onerileri.json") }
     /// Gösterilen gecenin günlüğü (her adım tek cümle; dosyası <gece>/gunluk.jsonl)
     @Published private(set) var olaylar: [GeceOlayi] = []
 
@@ -75,6 +78,7 @@ final class GeceAjani: ObservableObject {
     func hazirla() {
         try? FileManager.default.createDirectory(at: Self.kok, withIntermediateDirectories: true)
         ayar = JSONDosya.oku(Self.ayarDosyasi, Ayar.self) ?? Ayar()
+        gorevOnerileri = JSONDosya.oku(Self.onerilerDosyasi, [GeceGorevOnerisi].self) ?? []
         gecmisiYukle()
         if let son = gecmis.first { calisma = Self.oku(son) }
         secili = calisma
@@ -235,6 +239,85 @@ final class GeceAjani: ObservableObject {
         }
     }
 
+    // MARK: - Sohbetten gelen öneriler
+
+    private func onerileriKaydet() { JSONDosya.yaz(Self.onerilerDosyasi, gorevOnerileri) }
+
+    /// Sohbette "bunu gece ajanına verelim" denince asistanın <gece> etiketiyle bıraktığı öneri
+    func oneriEkle(proje: String?, baslik: String, metin: String) {
+        let gecerli = proje.flatMap { p in YeniTerminalMenusu.projeAdlari().first { $0.localizedCaseInsensitiveCompare(p) == .orderedSame } }
+        gorevOnerileri.append(GeceGorevOnerisi(proje: gecerli, baslik: baslik, metin: metin))
+        onerileriKaydet()
+    }
+
+    func oneriKaldir(_ id: UUID) {
+        gorevOnerileri.removeAll { $0.id == id }
+        onerileriKaydet()
+    }
+
+    func oneriVazgec(_ id: UUID) {
+        guard let i = gorevOnerileri.firstIndex(where: { $0.id == id }) else { return }
+        gorevOnerileri[i].secili = false
+        onerileriKaydet()
+    }
+
+    enum OneriSonucu {
+        case geceyeEklendi
+        case isaretlendi(String)
+        case hata(String)
+
+        var metin: String {
+            switch self {
+            case .geceyeEklendi: "Çalışan geceye eklendi."
+            case .isaretlendi(let m), .hata(let m): m
+            }
+        }
+    }
+
+    /// "İşleme al": çalışan gece varsa hemen ona görev (ve inceleme) olarak eklenir; yoksa bir sonraki gece için işaretlenir.
+    func oneriIsle(_ id: UUID) async -> OneriSonucu {
+        guard let i = gorevOnerileri.firstIndex(where: { $0.id == id }) else { return .hata("Öneri bulunamadı.") }
+        let o = gorevOnerileri[i]
+        guard let c = calisma, c.aktif, let klasor else {
+            gorevOnerileri[i].secili = true
+            onerileriKaydet()
+            return .isaretlendi("Gece başlatıldığında işlenecek.")
+        }
+        let erteleme: String? = if durdurIstendi || ![.planlaniyor, .calisiyor].contains(c.durum) {
+            "Gece bitmek üzere"
+        } else if c.sabah.timeIntervalSinceNow < 90 * 60 {
+            "Sabaha az kaldı"
+        } else { nil }
+        if let erteleme {
+            gorevOnerileri[i].secili = true
+            onerileriKaydet()
+            return .isaretlendi("\(erteleme); öneri bir sonraki gece için işaretlendi.")
+        }
+        guard let p = o.proje ?? (c.projeler.count == 1 ? c.projeler[0] : nil) else {
+            return .hata("Önerinin projesi belli değil; sohbette hangi proje olduğunu söyleyip yeniden ekletebilirsin.")
+        }
+        guard !p.contains("/"), FileManager.default.fileExists(atPath: Paths.projeler.appendingPathComponent(p).path) else {
+            return .hata("\(p) projesi bulunamadı.")
+        }
+        if !c.projeler.contains(p) {
+            guard await projeKopyala(p, klasor) else { return .hata("\(p) kopyalanamadı.") }
+            guncelle { $0.projeler.append(p) }
+        }
+        let n = Set((calisma?.isler ?? []).filter { $0.id.hasPrefix("s") }.map { $0.id.split(separator: "-")[0] }).count + 1
+        let gorevId = "s\(n)-1"
+        guncelle { c in
+            c.isler.append(GeceIsi(id: gorevId, rol: .gorev, proje: p, baslik: o.baslik, talimat: o.metin))
+            c.isler.append(GeceIsi(id: "s\(n)-2", rol: .inceleme, proje: p, baslik: "Gözden geçirme: \(o.baslik)",
+                                   talimat: Self.incelemeTalimati, sonra: gorevId))
+        }
+        gorevOnerileri.remove(at: i)
+        onerileriKaydet()
+        log("Sohbetten gelen öneri çalışan geceye eklendi: \(o.baslik) (\(p)); ardından gözden geçirilecek.", is: gorevId)
+        return .geceyeEklendi
+    }
+
+    nonisolated static let incelemeTalimati = "Görev işçisinin yaptığı değişikliği eleştirel gözle incele (git diff gece-taban). Derle ve test et; hata, eksik ya da istenmeyen değişiklik varsa düzelt. Neyi neden değiştirdiğini yaz."
+
     // MARK: - Başlat / durdur
 
     /// Varsayılan sabah: bir sonraki ayarlı saat
@@ -259,8 +342,23 @@ final class GeceAjani: ObservableObject {
 
     /// Hata metni döner; nil = başladı
     @discardableResult
-    func baslat(projeler: [String], gorev: String?, sabah: Date) -> String? {
+    func baslat(projeler secilenProjeler: [String], gorev: String?, sabah: Date) -> String? {
         if calisma?.aktif == true { return "Zaten çalışan bir gece var." }
+        // "İşleme al" ile işaretlenen sohbet önerileri bu gecenin görevine katılır, projeleri kendiliğinden seçilir
+        let isaretli = gorevOnerileri.filter(\.secili)
+        var projeler = secilenProjeler
+        for p in isaretli.compactMap(\.proje) where !projeler.contains(p) { projeler.append(p) }
+        var gorev = gorev?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !isaretli.isEmpty {
+            let liste = isaretli.enumerated().map { n, o in
+                "\(n + 1). [\(o.proje ?? "proje belirtilmedi")] \(o.baslik)\n\(o.metin)"
+            }.joined(separator: "\n\n")
+            if gorev.isEmpty && isaretli.count == 1 {
+                gorev = isaretli[0].metin
+            } else {
+                gorev += (gorev.isEmpty ? "" : "\n\n") + "Sohbette kararlaştırılan görevler:\n\(liste)"
+            }
+        }
         if projeler.isEmpty { return "En az bir proje seç." }
         if ClaudeRunner.yol == nil { return "claude komutu bulunamadı." }
         if sabah < .now.addingTimeInterval(30 * 60) { return "Sabah saati en az 30 dakika sonra olmalı." }
@@ -273,8 +371,7 @@ final class GeceAjani: ObservableObject {
         try? FileManager.default.createDirectory(at: k.appendingPathComponent("isler"), withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: k.appendingPathComponent("kopyalar"), withIntermediateDirectories: true)
 
-        let g = gorev?.trimmingCharacters(in: .whitespacesAndNewlines)
-        calisma = GeceCalismasi(id: id, baslangic: .now, sabah: sabah, gorev: (g?.isEmpty ?? true) ? nil : g,
+        calisma = GeceCalismasi(id: id, baslangic: .now, sabah: sabah, gorev: gorev.isEmpty ? nil : gorev,
                                 projeler: projeler, butce: ayar.butce)
         calisma?.oturumSiniri = ayar.oturumSiniri
         secili = calisma
@@ -284,6 +381,9 @@ final class GeceAjani: ObservableObject {
         gecmisiYukle()
         log("Gece başladı: \(projeler.joined(separator: ", ")); sabah \(Tarih.saat.string(from: sabah)), 5 saatlik oturum başına sınır \(oturumYuzdesi(ayar.oturumSiniri)), işçi modeli \(ayar.isciModeli).")
         if let g = calisma?.gorev { log("Görev: \(g)") } else { log("Görev verilmedi; serbest araştırma yapılacak.") }
+        for o in isaretli { log("Sohbetten gelen öneri işleme alındı: \(o.baslik)\(o.proje.map { " (\($0))" } ?? "").") }
+        gorevOnerileri.removeAll(where: \.secili)
+        onerileriKaydet()
         Task { await yurut() }
         return nil
     }
@@ -347,26 +447,30 @@ final class GeceAjani: ObservableObject {
     private func hazirlik(_ klasor: URL) async {
         guard let c = calisma else { return }
         var hazirlar: [String] = []
-        for p in c.projeler {
-            guncelle { $0.not = "\(p) kopyalanıyor" }
-            log("\(p) kopyalanıyor (APFS klonu).")
-            let kaynak = Paths.projeler.appendingPathComponent(p)
-            let hedef = klasor.appendingPathComponent("kopyalar").appendingPathComponent(p)
-            let hata = await Self.arkaPlanda { () -> String? in
-                do {
-                    if !FileManager.default.fileExists(atPath: hedef.path) { try Self.kopyala(kaynak, hedef) }
-                    return Self.tabanHazirla(hedef)
-                } catch { return error.localizedDescription }
-            }
-            if let hata {
-                guncelle { $0.not = "\(p) kopyalanamadı: \(hata)" }
-                log("\(p) kopyalanamadı: \(hata)")
-            } else {
-                hazirlar.append(p)
-                log("\(p) kopyalandı; uzak depo bağlantısı silindi, o anki hâli gece-taban olarak işaretlendi.")
-            }
-        }
+        for p in c.projeler where await projeKopyala(p, klasor) { hazirlar.append(p) }
         guncelle { $0.projeler = hazirlar; $0.not = nil }
+    }
+
+    /// Projeyi gecenin kopyalar klasörüne APFS klonu olarak kopyalar ve gece-taban'ı hazırlar
+    private func projeKopyala(_ p: String, _ klasor: URL) async -> Bool {
+        guncelle { $0.not = "\(p) kopyalanıyor" }
+        log("\(p) kopyalanıyor (APFS klonu).")
+        let kaynak = Paths.projeler.appendingPathComponent(p)
+        let hedef = klasor.appendingPathComponent("kopyalar").appendingPathComponent(p)
+        let hata = await Self.arkaPlanda { () -> String? in
+            do {
+                if !FileManager.default.fileExists(atPath: hedef.path) { try Self.kopyala(kaynak, hedef) }
+                return Self.tabanHazirla(hedef)
+            } catch { return error.localizedDescription }
+        }
+        if let hata {
+            guncelle { $0.not = "\(p) kopyalanamadı: \(hata)" }
+            log("\(p) kopyalanamadı: \(hata)")
+            return false
+        }
+        guncelle { $0.not = nil }
+        log("\(p) kopyalandı; uzak depo bağlantısı silindi, o anki hâli gece-taban olarak işaretlendi.")
+        return true
     }
 
     private func isleriYurut() async {
@@ -579,7 +683,8 @@ final class GeceAjani: ObservableObject {
         }
 
         if s.limit { limitDoldu = true; guncelle { $0.not = "Kullanım limiti doldu; yeni iş başlatılmıyor" } }
-        let basarili = s.basarili || ozet != nil
+        // Durdurulan işin kurtarılan notları rapora girer ama iş "bitti" sayılmaz
+        let basarili = s.basarili || (ozet != nil && !durdurIstendi)
         isGuncelle(id) { i in
             i.bitis = .now
             i.maliyet = s.maliyet
@@ -618,7 +723,7 @@ final class GeceAjani: ObservableObject {
                 c.isler = [
                     GeceIsi(id: "t1-1", rol: .gorev, proje: p, baslik: String(g.prefix(80)), talimat: g),
                     GeceIsi(id: "t1-2", rol: .inceleme, proje: p, baslik: "Görevin gözden geçirilmesi",
-                            talimat: "Görev işçisinin yaptığı değişikliği eleştirel gözle incele (git diff gece-taban). Derle ve test et; hata, eksik ya da istenmeyen değişiklik varsa düzelt. Neyi neden değiştirdiğini yaz.",
+                            talimat: Self.incelemeTalimati,
                             sonra: "t1-1"),
                 ]
                 c.not = nil

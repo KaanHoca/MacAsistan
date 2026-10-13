@@ -21,7 +21,8 @@ struct GeceKarti: View {
                             Text(r.ozet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
                     } else {
-                        Text("Bu gece çalıştır").font(.callout)
+                        let bekleyen = baglanti.veri?.geceOnerileri?.count ?? 0
+                        Text(bekleyen > 0 ? "Sohbetten \(bekleyen) öneri bekliyor" : "Bu gece çalıştır").font(.callout)
                     }
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
@@ -44,6 +45,13 @@ struct GeceEkrani: View {
 
     var body: some View {
         List {
+            if let oneriler = baglanti.veri?.geceOnerileri, !oneriler.isEmpty {
+                Section {
+                    ForEach(oneriler) { o in SohbetOnerisiSatiri(o: o, geceAktif: g?.aktif == true) }
+                } header: { Text("Sohbetten gelen öneriler") } footer: {
+                    Text(g?.aktif == true ? "İşleme al, öneriyi çalışan geceye ekler." : "İşleme al, öneriyi bu gece başlatıldığında göreve katar.")
+                }
+            }
             if let g {
                 if g.aktif {
                     Section("Çalışıyor") {
@@ -120,7 +128,7 @@ struct GeceEkrani: View {
             }
         }
         .overlay {
-            if g == nil {
+            if g == nil && (baglanti.veri?.geceOnerileri ?? []).isEmpty {
                 ContentUnavailableView("Henüz gece çalışmadı", systemImage: "moon.stars",
                                        description: Text("Sağ üstteki + ile seçtiğin projelerde bu gece çalıştırabilirsin. Gerçek projelerine dokunmaz; sabah rapor ve yamalar bırakır."))
             }
@@ -281,6 +289,14 @@ private struct GeceBaslat: View {
                         }
                     }
                 }
+                if let isaretli = baglanti.veri?.geceOnerileri?.filter(\.secili), !isaretli.isEmpty {
+                    Section("Sohbetten eklenecek görevler") {
+                        ForEach(isaretli) { o in
+                            Label("\(o.baslik) · \(o.proje ?? "proje belirtilmedi")", systemImage: "checkmark.circle.fill")
+                                .font(.callout).foregroundStyle(.indigo)
+                        }
+                    }
+                }
                 Section {
                     DatePicker("Sabah", selection: $sabah)
                 } footer: {
@@ -301,7 +317,7 @@ private struct GeceBaslat: View {
                             if y != nil { kapat() }
                         }
                     }
-                    .disabled(secilen.isEmpty || calisiyor)
+                    .disabled((secilen.isEmpty && !isaretliVar) || calisiyor)
                 }
             }
             .task {
@@ -309,6 +325,8 @@ private struct GeceBaslat: View {
             }
         }
     }
+
+    private var isaretliVar: Bool { baglanti.veri?.geceOnerileri?.contains { $0.secili && $0.proje != nil } == true }
 
     static func yarinSabah() -> Date {
         let tk = Calendar.current
@@ -378,5 +396,51 @@ private struct GeceGunlukEkrani: View {
         if isId == "plan" { return "Planlayıcı" }
         guard let i = gece.isler.first(where: { $0.id == isId }) else { return isId }
         return "\(isId) \(i.rol.ad)"
+    }
+}
+
+/// Sohbetten gelen tek öneri: İşleme al / Vazgeç / Kaldır
+private struct SohbetOnerisiSatiri: View {
+    @EnvironmentObject var baglanti: Baglanti
+    let o: GeceGorevOnerisi
+    let geceAktif: Bool
+    @State private var calisiyor = false
+    @State private var not: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(o.baslik).font(.callout.weight(.semibold))
+                Spacer()
+                Text(o.proje ?? "proje yok").font(.caption).foregroundStyle(o.proje == nil ? .orange : .secondary)
+            }
+            Text(o.metin).font(.caption).foregroundStyle(.secondary).lineLimit(4)
+            HStack {
+                if o.secili {
+                    Label("Bu gece işlenecek", systemImage: "checkmark.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(.indigo)
+                    Spacer()
+                    Button("Vazgeç") { islem("vazgec") }.buttonStyle(.bordered)
+                } else {
+                    Button {
+                        calisiyor = true
+                        Task {
+                            let y = await baglanti.calistir(UzakIstek(tip: .geceOneri, islem: "isle", oneriId: o.id.uuidString))
+                            not = y?.metin
+                            calisiyor = false
+                        }
+                    } label: { Label(calisiyor ? "Ekleniyor…" : "İşleme al", systemImage: "moon.zzz") }
+                    .buttonStyle(.borderedProminent).disabled(calisiyor)
+                    Spacer()
+                }
+                Button(role: .destructive) { islem("kaldir") } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
+            }
+            .font(.caption)
+            if let not { Text(not).font(.caption2).foregroundStyle(.secondary) }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func islem(_ ad: String) {
+        baglanti.yap(UzakIstek(tip: .geceOneri, islem: ad, oneriId: o.id.uuidString), tekrarla: false)
     }
 }

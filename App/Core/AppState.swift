@@ -1164,11 +1164,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Asistan cevabındaki <hatirla>, <gorev>, <oneri>, <aksiyon>, <terminal_kapat> etiketlerini uygular ve metinden çıkarır.
+    /// Asistan cevabındaki <hatirla>, <gorev>, <oneri>, <aksiyon>, <terminal_kapat>, <gece> etiketlerini uygular ve metinden çıkarır.
     private func etiketleriIsle(_ metin: String, kartIndex: Int? = nil) -> (String, [AksiyonOnerisi]) {
         var sonuc = metin
         var aksiyonlar: [AksiyonOnerisi] = []
-        let desen = #"<(hatirla|gorev|oneri|guncelle|aksiyon|komut|terminal_kapat)([^>]*)>([\s\S]*?)</\1>"#
+        let desen = #"<(hatirla|gorev|oneri|guncelle|aksiyon|komut|terminal_kapat|gece)([^>]*)>([\s\S]*?)</\1>"#
         guard let rx = try? NSRegularExpression(pattern: desen) else { return (metin, []) }
         let ns = metin as NSString
         var notlar: [String] = []
@@ -1193,6 +1193,11 @@ final class AppState: ObservableObject {
                     aksiyonlar.insert(AksiyonOnerisi(proje: proje, istek: icerik, oturum: attr["oturum"],
                                                      kabuk: tur == "komut" ? true : nil), at: 0)
                 }
+            case "gece":
+                guard !icerik.isEmpty else { break }
+                let baslik = attr["baslik"] ?? String(icerik.prefix(60))
+                GeceAjani.shared.oneriEkle(proje: attr["proje"], baslik: baslik, metin: icerik)
+                notlar.append("🌙 Gece Ajanı'na öneri olarak eklendi: \(baslik) (Gece sayfasından işleme alabilir ya da kaldırabilirsin)")
             case "terminal_kapat":
                 let not = TerminalYonetici.shared.asistanKapat(attr["oturum"] ?? icerik)
                 if !not.isEmpty { notlar.append(not) }

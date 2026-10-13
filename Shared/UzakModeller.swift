@@ -126,7 +126,7 @@ struct UzakIstek: Codable {
         // Ben
         case ben, benKaydet, ayarlarKaydet
         // Gece Ajanı
-        case geceBaslat, geceDurdur, geceKarar, geceYama, geceGunlugu, geceArsivle
+        case geceBaslat, geceDurdur, geceKarar, geceYama, geceGunlugu, geceArsivle, geceOneri
     }
     var tip: Tip
     var istekId: String? = nil
@@ -158,7 +158,7 @@ struct UzakIstek: Codable {
     var projeler: [String]? = nil      // geceBaslat
     var zaman: Date? = nil             // geceBaslat: sabah saati
     var gece: String? = nil            // geceKarar / geceYama: gecenin kimliği
-    var oneriId: String? = nil         // geceKarar / geceYama (islem: uygula, reddet, konus)
+    var oneriId: String? = nil         // geceKarar / geceYama (islem: uygula, reddet, konus); geceOneri (islem: isle, vazgec, kaldir)
 }
 
 /// Mac'ten telefona
@@ -226,6 +226,8 @@ struct UzakDurum: Codable, Equatable {
     var erisimIzni: Bool
     // Gece Ajanı: çalışan ya da son gece
     var gece: GeceCalismasi? = nil
+    /// Sohbetten gelen gece görevi önerileri
+    var geceOnerileri: [GeceGorevOnerisi]? = nil
 }
 
 struct UzakArsiv: Codable, Equatable, Identifiable {

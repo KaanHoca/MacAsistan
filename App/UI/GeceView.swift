@@ -8,6 +8,7 @@ struct GeceView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 ust
+                if !gece.gorevOnerileri.isEmpty { SohbetOnerileri() }
                 // Son gece arşivlendiyse önce yeni geceyi başlatma kutusu
                 let arsivde = gece.secili?.arsivlendi != nil
                 if gece.calisma?.aktif != true && (gece.secili == nil || arsivde) { BaslatKutusu() }
@@ -101,6 +102,12 @@ private struct BaslatKutusu: View {
             }
             .padding(.top, 4)
 
+            let isaretli = gece.gorevOnerileri.filter(\.secili)
+            if !isaretli.isEmpty {
+                Label("Sohbetten \(isaretli.count) görev bu geceye eklenecek\(Set(isaretli.compactMap(\.proje)).isEmpty ? "" : " (\(Set(isaretli.compactMap(\.proje)).sorted().joined(separator: ", ")) kendiliğinden seçilir)").",
+                      systemImage: "bubble.left.and.text.bubble.right")
+                    .font(.callout).foregroundStyle(.indigo)
+            }
             if !gece.sarjda {
                 Label("Mac pilde. Gece boyunca şarja tak; pil biterse Mac uyur ve işler yarım kalır.", systemImage: "battery.25")
                     .font(.callout).foregroundStyle(.orange)
@@ -116,7 +123,7 @@ private struct BaslatKutusu: View {
                     if hata == nil { gorev = "" }
                 } label: { Label("Geceyi başlat", systemImage: "moon.zzz") }
                 .buttonStyle(.borderedProminent)
-                .disabled(secilen.isEmpty)
+                .disabled(secilen.isEmpty && !gece.gorevOnerileri.contains { $0.secili && $0.proje != nil })
             }
         }
         .onAppear {
@@ -475,6 +482,57 @@ private struct ArsivKarti: View {
                     RaporGorunumu(c: c, rapor: r).padding(.top, 6)
                 }
                 .padding(.horizontal, 4)
+            }
+        }
+    }
+}
+
+// MARK: - Sohbetten gelen öneriler
+
+/// Sohbette "bunu gece ajanına verelim" denince düşen görev önerileri: işleme al ya da kaldır
+private struct SohbetOnerileri: View {
+    @ObservedObject private var gece = GeceAjani.shared
+    @State private var calisan: UUID?
+    @State private var notlar: [UUID: String] = [:]
+
+    var body: some View {
+        PanoKutu(baslik: "Sohbetten gelen öneriler", ikon: "bubble.left.and.text.bubble.right") {
+            ForEach(gece.gorevOnerileri) { o in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(o.baslik).font(.callout.weight(.semibold))
+                        Text(o.proje ?? "proje belirtilmedi").font(.caption).foregroundStyle(o.proje == nil ? .orange : .secondary)
+                        Spacer()
+                        Text(o.olusturma, format: .dateTime.day().month().hour().minute()).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(o.metin).font(.callout).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled)
+                    HStack(spacing: 8) {
+                        if o.secili {
+                            Label("Bu gece işlenecek", systemImage: "checkmark.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(.indigo)
+                            Button("Vazgeç") { gece.oneriVazgec(o.id) }
+                        } else {
+                            Button {
+                                calisan = o.id
+                                Task {
+                                    let sonuc = await gece.oneriIsle(o.id)
+                                    if case .geceyeEklendi = sonuc {} else { notlar[o.id] = sonuc.metin }
+                                    calisan = nil
+                                }
+                            } label: {
+                                Label(calisan == o.id ? "Ekleniyor…" : (gece.calisma?.aktif == true ? "İşleme al (bu geceye ekle)" : "İşleme al"),
+                                      systemImage: "moon.zzz")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(calisan != nil)
+                        }
+                        Button(role: .destructive) { gece.oneriKaldir(o.id) } label: { Label("Kaldır", systemImage: "trash") }
+                        if let n = notlar[o.id] { Text(n).font(.caption).foregroundStyle(.secondary) }
+                        Spacer()
+                    }
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .background(.background, in: RoundedRectangle(cornerRadius: 8))
             }
         }
     }

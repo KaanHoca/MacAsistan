@@ -168,3 +168,15 @@ struct GeceOlayi: Codable, Identifiable, Hashable {
     var isId: String?
     var metin: String
 }
+
+/// Sohbette "bunu gece ajanına verelim" denince oluşan görev önerisi (Gece sayfasında; işleme alınır ya da kaldırılır)
+struct GeceGorevOnerisi: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var proje: String?
+    var baslik: String
+    /// Gece işçisine verilecek, tek başına anlaşılır görev metni
+    var metin: String
+    var olusturma: Date = .now
+    /// Bir sonraki gece görev olarak işlenecek (çalışan gece yoksa "İşleme al" bunu işaretler)
+    var secili: Bool = false
+}

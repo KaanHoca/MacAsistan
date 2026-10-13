@@ -351,6 +351,21 @@ final class UzakSunucu {
             case "konus": GeceAjani.shared.konus(o, gece: gece); tamam()
             default: hata("Bilinmeyen işlem")
             }
+        case .geceOneri:
+            guard let o = istek.oneriId.flatMap(UUID.init(uuidString:)) else { return hata("Öneri yok") }
+            let g = GeceAjani.shared
+            switch istek.islem {
+            case "isle":
+                Task {
+                    switch await g.oneriIsle(o) {
+                    case .hata(let m): hata(m)
+                    case let sonuc: veriGonder(metin: sonuc.metin)
+                    }
+                }
+            case "vazgec": g.oneriVazgec(o); tamam()
+            case "kaldir": g.oneriKaldir(o); tamam()
+            default: hata("Bilinmeyen işlem")
+            }
         case .geceArsivle:
             guard let gece = istek.gece else { return hata("Gece yok") }
             Task {
@@ -450,7 +465,8 @@ final class UzakSunucu {
             beyinNotu: s.beyinNotu,
             hookKurulu: s.hookKurulu,
             erisimIzni: s.erisimIzni,
-            gece: GeceAjani.shared.calisma)
+            gece: GeceAjani.shared.calisma,
+            geceOnerileri: GeceAjani.shared.gorevOnerileri)
     }
 
     private func yayinla() {

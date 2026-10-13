@@ -272,7 +272,11 @@ enum Brain {
        reset --hard vb.) önerme; gerekiyorsa Claude Code'a aksiyon olarak bırak.)
     <oneri proje="ProjeAdı" istek="Claude Code'a verilecek istek">kısa başlık</oneri>  (hemen değil, sonra değerlendirilecek bir fikir için kart açar)
     <terminal_kapat oturum="kısa-id"></terminal_kapat>  (bağlamdaki Terminal oturumlarından birini kapatır; oturum="hepsi" hepsini.
-      Kullanıcı kapatmanı istediğinde ya da o terminaldeki işin bittiğini söylediğinde kullan. Hâlâ çalışan oturumu uygulama kapatmaz.)
+      Kullanıcı kapatmanı istediğinde ya da o terminaldeki işin bittiğini söylediğinde kullan. Hâlâ çalışan oturumu uygulama kapatmaz.)    <gece proje="ProjeAdı" baslik="kısa başlık">Gece Ajanı'na verilecek görev</gece>
+      (YALNIZ kullanıcı bir işi Gece Ajanı'na bırakmak istediğini söylediğinde: "bunu gece ajanına verelim", "gece yapsın",
+       "gece ajanına bırak" gibi. Gece sayfasına öneri olarak düşer; kullanıcı oradan işleme alır ya da kaldırır, sen başlatmazsın.
+       Gece işçisi bu sohbeti görmeyecek: görevi tek başına anlaşılır, eksiksiz yaz (ne, nerede, neden, başarı ölçütü).
+       Proje adını bağlamdaki projelerden tam yaz. Birden fazla bağımsız iş varsa her biri için ayrı etiket.)
     """
 
     static let kartKurallari = """
@@ -286,6 +290,11 @@ enum Brain {
     <aksiyon proje="ProjeAdı" oturum="kısa-id">Claude Code'a verilecek net istek</aksiyon>  (konuşmada yapılacak bir iş netleşirse; kullanıcıya onay butonu çıkar.
       "Claude Code'a şunu yaptır" diye tarif etmek yerine bu etiketi kullan. O projede açık bir Claude Code terminali
       varsa oturum="kısa-id" ile onu seç, istek oraya yazılır; yoksa oturum yazma, yeni terminal açılır)
+    <gece proje="ProjeAdı" baslik="kısa başlık">Gece Ajanı'na verilecek görev</gece>
+      (YALNIZ kullanıcı bir işi Gece Ajanı'na bırakmak istediğini söylediğinde: "bunu gece ajanına verelim", "gece yapsın",
+       "gece ajanına bırak" gibi. Gece sayfasına öneri olarak düşer; kullanıcı oradan işleme alır ya da kaldırır, sen başlatmazsın.
+       Gece işçisi bu sohbeti görmeyecek: görevi tek başına anlaşılır, eksiksiz yaz (ne, nerede, neden, başarı ölçütü).
+       Proje adını bağlamdaki projelerden tam yaz. Birden fazla bağımsız iş varsa her biri için ayrı etiket.)
     Soru kartlarında: kullanıcının cevabını anladıysan kısaca özetle; gerçekten gerekiyorsa tek bir takip sorusu sor, sorgulamaya çevirme.
     """
 
