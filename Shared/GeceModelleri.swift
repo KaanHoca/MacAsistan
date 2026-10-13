@@ -113,6 +113,17 @@ struct GeceCalismasi: Codable, Identifiable, Hashable {
     var isler: [GeceIsi] = []
     var rapor: GeceRaporu? = nil
     var bildirildi: Bool = false
+    /// Abonelik kullanımı (0-1): 5 saatlik pencere ve haftalık; işçilerin akışındaki rate_limit_event'ten
+    var kullanim5s: Double? = nil
+    var kullanimHafta: Double? = nil
 
     var aktif: Bool { durum.aktif }
+}
+
+/// Gece günlüğünün bir satırı: ne zaman, hangi iş (nil = yönetici), tek cümle
+struct GeceOlayi: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var zaman: Date
+    var isId: String?
+    var metin: String
 }

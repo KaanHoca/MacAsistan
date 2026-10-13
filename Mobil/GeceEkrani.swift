@@ -73,6 +73,15 @@ struct GeceEkrani: View {
                         }
                     }
                 }
+                Section {
+                    NavigationLink { GeceGunlukEkrani(gece: g) } label: {
+                        Label("Günlük: adım adım ne yapıldı", systemImage: "list.bullet.rectangle")
+                    }
+                    if let h = g.kullanimHafta {
+                        Text("Abonelik: 5 saatlik %\(Int(((g.kullanim5s ?? 0) * 100).rounded())) · haftalık %\(Int((h * 100).rounded()))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if !g.isler.isEmpty {
                     Section("İşler") {
                         ForEach(g.isler) { i in
@@ -275,5 +284,67 @@ private struct GeceBaslat: View {
         b.hour = 7; b.minute = 30
         let d = tk.date(from: b) ?? .now
         return d > .now.addingTimeInterval(3600) ? d : tk.date(byAdding: .day, value: 1, to: d) ?? d
+    }
+}
+
+/// Gecenin adım adım günlüğü (Mac'ten istenir; gece sürerken 5 sn'de bir yenilenir)
+private struct GeceGunlukEkrani: View {
+    @EnvironmentObject var baglanti: Baglanti
+    let gece: GeceCalismasi
+    @State private var olaylar: [GeceOlayi] = []
+    @State private var suzgec = ""
+
+    private var satirlar: [GeceOlayi] {
+        suzgec.isEmpty ? olaylar : olaylar.filter { ($0.isId ?? "yonetici") == suzgec }
+    }
+
+    var body: some View {
+        ScrollViewReader { kaydir in
+            List(satirlar) { o in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(o.zaman, format: .dateTime.hour().minute().second()).monospacedDigit()
+                        Text(etiket(o.isId)).fontWeight(.semibold)
+                    }
+                    .font(.caption2).foregroundStyle(.secondary)
+                    Text(o.metin).font(.footnote)
+                        .foregroundStyle(o.metin.hasPrefix("Son adım hata") || o.metin.hasPrefix("Başarısız") ? .orange : .primary)
+                }
+                .id(o.id)
+            }
+            .listStyle(.plain)
+            .onChange(of: olaylar.count) { _, _ in
+                if let son = satirlar.last { kaydir.scrollTo(son.id, anchor: .bottom) }
+            }
+        }
+        .overlay { if olaylar.isEmpty { ProgressView() } }
+        .navigationTitle("Günlük")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("Göster", selection: $suzgec) {
+                        Text("Tümü").tag("")
+                        Text("Yönetici").tag("yonetici")
+                        Text("Planlayıcı").tag("plan")
+                        ForEach(gece.isler) { Text("\($0.id) · \($0.baslik)").tag($0.id) }
+                    }
+                } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+            }
+        }
+        .task(id: baglanti.durum == .bagli) {
+            while !Task.isCancelled {
+                if let y = await baglanti.sor(UzakIstek(tip: .geceGunlugu, gece: gece.id)), let l = y.geceOlaylari { olaylar = l }
+                guard baglanti.veri?.gece?.id == gece.id, baglanti.veri?.gece?.aktif == true else { break }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    private func etiket(_ isId: String?) -> String {
+        guard let isId else { return "Yönetici" }
+        if isId == "plan" { return "Planlayıcı" }
+        guard let i = gece.isler.first(where: { $0.id == isId }) else { return isId }
+        return "\(isId) \(i.rol.ad)"
     }
 }

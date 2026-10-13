@@ -47,6 +47,8 @@ final class GeceAjani: ObservableObject {
     @Published var ayar = Ayar() { didSet { JSONDosya.yaz(Self.ayarDosyasi, ayar) } }
     /// Gösterilen gece (varsayılan: son gece)
     @Published var secili: GeceCalismasi?
+    /// Gösterilen gecenin günlüğü (her adım tek cümle; dosyası <gece>/gunluk.jsonl)
+    @Published private(set) var olaylar: [GeceOlayi] = []
 
     nonisolated static var kok: URL { Paths.root.appendingPathComponent("gece") }
     private static var ayarDosyasi: URL { kok.appendingPathComponent("ayarlar.json") }
@@ -74,12 +76,14 @@ final class GeceAjani: ObservableObject {
         gecmisiYukle()
         if let son = gecmis.first { calisma = Self.oku(son) }
         secili = calisma
+        olaylar = calisma.map { Self.olaylariOku($0.id) } ?? []
         Task.detached(priority: .background) { Self.eskileriTemizle() }
 
         // Uygulama gece yarıda kapandıysa (güncelleme, çökme) kaldığı yerden sür
         if var c = calisma, c.aktif {
             if Date.now >= c.sabah {
                 c.not = "MacAsistan kapandığı için yarıda kaldı"
+                log("MacAsistan sabaha kadar kapalı kaldığı için gece yarıda kaldı; bitmiş işlerden rapor yazılacak.")
                 for i in c.isler.indices where c.isler[i].durum == .calisiyor || c.isler[i].durum == .sirada {
                     c.isler[i].durum = .atlandi
                 }
@@ -94,6 +98,7 @@ final class GeceAjani: ObservableObject {
                     c.isler[i].baslangic = nil
                 }
                 c.not = "MacAsistan yeniden açıldı; kaldığı yerden sürüyor"
+                log("MacAsistan yeniden açıldı; önceki işçi süreçleri durduruldu, yarıda kalan işler yeniden sıraya alındı.")
                 calisma = c
                 kaydet()
                 Task { await yurut() }
@@ -118,7 +123,71 @@ final class GeceAjani: ObservableObject {
 
     func goster(_ id: String) {
         secili = id == calisma?.id ? calisma : Self.oku(id)
+        olaylar = Self.olaylariOku(id)
     }
+
+    // MARK: - Günlük
+
+    nonisolated static func gunlukDosyasi(_ gece: String) -> URL {
+        kok.appendingPathComponent(gece).appendingPathComponent("gunluk.jsonl")
+    }
+
+    nonisolated static func olaylariOku(_ gece: String) -> [GeceOlayi] {
+        guard let metin = try? String(contentsOf: gunlukDosyasi(gece), encoding: .utf8) else { return [] }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        return metin.split(separator: "\n").compactMap { try? dec.decode(GeceOlayi.self, from: Data($0.utf8)) }
+    }
+
+    /// Günlüğe bir cümle ekler (isId nil = yönetici). gece verilmezse çalışan gece.
+    func log(_ metin: String, is isId: String? = nil, gece: String? = nil) {
+        guard let id = gece ?? calisma?.id else { return }
+        let o = GeceOlayi(zaman: .now, isId: isId, metin: metin)
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        if var veri = try? enc.encode(o) {
+            veri.append(0x0A)
+            let url = Self.gunlukDosyasi(id)
+            if let h = try? FileHandle(forWritingTo: url) {
+                _ = try? h.seekToEnd(); try? h.write(contentsOf: veri); try? h.close()
+            } else {
+                try? veri.write(to: url)
+            }
+        }
+        if secili?.id == id {
+            olaylar.append(o)
+            if olaylar.count > 6000 { olaylar.removeFirst(1000) }
+        }
+    }
+
+    /// İşçi akışından gelen cümle (arka plan kuyruğundan; sıra korunsun diye ana kuyruğa sırayla)
+    nonisolated private func isciOlayi(_ isId: String) -> @Sendable (String) -> Void {
+        { metin in DispatchQueue.main.async { MainActor.assumeIsolated { GeceAjani.shared.log(metin, is: isId) } } }
+    }
+
+    nonisolated private func kullanimOlayi() -> @Sendable (Double?, Double?, Bool) -> Void {
+        { bes, hafta, red in DispatchQueue.main.async { MainActor.assumeIsolated { GeceAjani.shared.kullanimGeldi(bes, hafta, red) } } }
+    }
+
+    /// Abonelik kullanımı: değişince günlüğe yaz; haftalık %90'a ulaşınca gündüze pay kalsın diye yeni iş başlatma
+    private func kullanimGeldi(_ bes: Double?, _ hafta: Double?, _ red: Bool) {
+        guard let c = calisma, c.aktif else { return }
+        let eskiBes = c.kullanim5s, eskiHafta = c.kullanimHafta
+        guncelle { $0.kullanim5s = bes ?? $0.kullanim5s; $0.kullanimHafta = hafta ?? $0.kullanimHafta }
+        func yuzde(_ d: Double?) -> String { d.map { "%\(Int(($0 * 100).rounded()))" } ?? "?" }
+        let degisti = eskiBes == nil || eskiHafta == nil || abs((bes ?? 0) - (eskiBes ?? 0)) >= 0.05
+            || abs((hafta ?? 0) - (eskiHafta ?? 0)) >= 0.02
+        if degisti { log("Abonelik kullanımı: 5 saatlik pencere \(yuzde(bes)), haftalık \(yuzde(hafta)).") }
+        if red, !limitDoldu {
+            limitDoldu = true
+            log("Kullanım limiti doldu; yeni iş başlatılmıyor.")
+        } else if let h = hafta, h >= Self.haftalikSinir, !limitDoldu {
+            limitDoldu = true
+            guncelle { $0.not = "Haftalık kullanım \(yuzde(h)); gündüze pay kalsın diye yeni iş başlatılmıyor" }
+            log("Haftalık kullanım \(yuzde(h)) oldu; gündüze pay kalsın diye yeni iş başlatılmıyor.")
+        }
+    }
+
+    /// Haftalık abonelik kullanımı bu orana ulaşınca yeni iş başlatılmaz
+    static let haftalikSinir = 0.9
 
     private func kaydet() {
         guard let c = calisma else { return }
@@ -181,9 +250,12 @@ final class GeceAjani: ObservableObject {
         calisma = GeceCalismasi(id: id, baslangic: .now, sabah: sabah, gorev: (g?.isEmpty ?? true) ? nil : g,
                                 projeler: projeler, butce: ayar.butce)
         secili = calisma
+        olaylar = []
         ayar.sonProjeler = projeler
         kaydet()
         gecmisiYukle()
+        log("Gece başladı: \(projeler.joined(separator: ", ")); sabah \(Tarih.saat.string(from: sabah)), bütçe $\(Int(ayar.butce)), işçi modeli \(ayar.isciModeli).")
+        if let g = calisma?.gorev { log("Görev: \(g)") } else { log("Görev verilmedi; serbest araştırma yapılacak.") }
         Task { await yurut() }
         return nil
     }
@@ -192,6 +264,7 @@ final class GeceAjani: ObservableObject {
     func durdur() {
         guard calisma?.aktif == true else { return }
         durdurIstendi = true
+        log("Gece durduruldu; çalışan işçiler sonlandırılıyor.")
         surecler.hepsiniDurdur()
         guncelle { $0.not = "Durduruldu; bitenlerden rapor yazılıyor" }
     }
@@ -216,6 +289,7 @@ final class GeceAjani: ObservableObject {
         }
         if calisma?.durum == .calisiyor || calisma?.durum == .planlaniyor {
             await isleriYurut()
+            for is_ in calisma?.isler ?? [] where is_.durum == .sirada { log("Atlandı: \(is_.baslik).", is: is_.id) }
             guncelle { c in
                 for i in c.isler.indices where c.isler[i].durum == .sirada { c.isler[i].durum = .atlandi }
                 c.durum = .raporYaziliyor
@@ -230,10 +304,14 @@ final class GeceAjani: ObservableObject {
                 c.not = erken ? "Erken durduruldu" : (limitDoldu ? "Kullanım limiti dolduğu için erken bitti" : nil)
                 if erken { c.bildirildi = true }
             }
+            if let c = calisma {
+                log("Gece bitti: \(c.isler.filter { $0.durum == .bitti }.count)/\(c.isler.count) iş tamamlandı, $\(String(format: "%.2f", c.harcanan)) harcandı.")
+            }
             sabahKontrol()
         }
         uyanikTut(false)
         Self.derlemeCiktilariniSil(klasor)
+        log("Derleme çıktıları silindi; kopyalar ve yamalar duruyor.")
     }
 
     private func hazirlik(_ klasor: URL) async {
@@ -241,6 +319,7 @@ final class GeceAjani: ObservableObject {
         var hazirlar: [String] = []
         for p in c.projeler {
             guncelle { $0.not = "\(p) kopyalanıyor" }
+            log("\(p) kopyalanıyor (APFS klonu).")
             let kaynak = Paths.projeler.appendingPathComponent(p)
             let hedef = klasor.appendingPathComponent("kopyalar").appendingPathComponent(p)
             let hata = await Self.arkaPlanda { () -> String? in
@@ -249,7 +328,13 @@ final class GeceAjani: ObservableObject {
                     return Self.tabanHazirla(hedef)
                 } catch { return error.localizedDescription }
             }
-            if let hata { guncelle { $0.not = "\(p) kopyalanamadı: \(hata)" } } else { hazirlar.append(p) }
+            if let hata {
+                guncelle { $0.not = "\(p) kopyalanamadı: \(hata)" }
+                log("\(p) kopyalanamadı: \(hata)")
+            } else {
+                hazirlar.append(p)
+                log("\(p) kopyalandı; uzak depo bağlantısı silindi, o anki hâli gece-taban olarak işaretlendi.")
+            }
         }
         guncelle { $0.projeler = hazirlar; $0.not = nil }
     }
@@ -266,6 +351,7 @@ final class GeceAjani: ObservableObject {
             for is_ in c.isler where is_.durum == .sirada {
                 if let s = is_.sonra, let o = c.isler.first(where: { $0.id == s }), [.basarisiz, .atlandi].contains(o.durum) {
                     isGuncelle(is_.id) { $0.durum = .atlandi; $0.hata = "Bağlı olduğu iş tamamlanamadı" }
+                    log("Atlandı: \(is_.baslik) (bağlı olduğu iş tamamlanamadı).", is: is_.id)
                 }
             }
 
@@ -279,18 +365,29 @@ final class GeceAjani: ObservableObject {
 
             if calisanlar.isEmpty {
                 let siradaVar = calisma?.isler.contains { $0.durum == .sirada } ?? false
-                if !zamanVar || !butceVar || limitDoldu { break }
+                if !zamanVar || !butceVar || limitDoldu {
+                    if siradaVar {
+                        if !zamanVar { log("Sabaha 20 dakikadan az kaldı; yeni iş başlatılmıyor.") }
+                        else if !butceVar { log("Bütçe doldu ($\(String(format: "%.2f", c.harcanan)) / $\(Int(c.butce))); yeni iş başlatılmıyor.") }
+                    }
+                    break
+                }
                 if !siradaVar {
                     // Serbest modda bütçe ve zaman kaldıysa: ilk turun bulgularına göre takip işleri
                     let ikinciTurYapildi = c.isler.contains { $0.id.hasPrefix("t2-") }
                     let kalanSaat = c.sabah.timeIntervalSinceNow / 3600
                     if c.gorev == nil, !ikinciTurYapildi, kalanButce > c.butce * 0.25, kalanSaat > 1.5 {
+                        log("İlk tur bitti; bütçe ve zaman kaldığı için takip işleri planlanıyor.")
                         await planla(tur: 2)
                         if calisma?.isler.contains(where: { $0.durum == .sirada }) == true { continue }
                     }
                     break
                 }
-                if !diskVar { guncelle { $0.not = "Diskte yer azaldı; ağır işler atlanıyor" } ; break }
+                if !diskVar {
+                    guncelle { $0.not = "Diskte yer azaldı; ağır işler atlanıyor" }
+                    log("Diskte 8 GB'tan az yer kaldı; derleme yapan işler atlanıyor.")
+                    break
+                }
             }
             try? await Task.sleep(for: .seconds(3))
         }
@@ -365,6 +462,7 @@ final class GeceAjani: ObservableObject {
         }
         if let hazirHata {
             isGuncelle(id) { $0.durum = .basarisiz; $0.hata = hazirHata; $0.bitis = .now }
+            log("Başlatılamadı: \(hazirHata)", is: id)
             return
         }
 
@@ -374,6 +472,8 @@ final class GeceAjani: ObservableObject {
         let oturum = UUID().uuidString
         isGuncelle(id) { $0.oturum = oturum }
 
+        let model = is_.rol == .gorev ? ayar.yoneticiModeli : ayar.isciModeli
+        log("Başladı: \(is_.rol.ad) / \(is_.proje) — \(is_.baslik) (\(model), bütçe $\(String(format: "%.2f", butce))\(is_.sonra.map { ", \($0) işinin kopyasında" } ?? "")).", is: id)
         let istek = Self.isciIstegi(is_, calisma: c, isKlasoru: isKlasoru, calismaKlasoru: calismaKlasoru)
         var s = await Self.claude(istek: istek, sistem: Self.isciSistemi(is_, isKlasoru: isKlasoru),
                                   model: is_.rol == .gorev ? ayar.yoneticiModeli : ayar.isciModeli,
@@ -382,9 +482,10 @@ final class GeceAjani: ObservableObject {
                                   gece: klasor,
                                   gunluk: isKlasoru.appendingPathComponent("gunluk.txt"),
                                   oturum: oturum, pidDosyasi: isKlasoru.appendingPathComponent("pid"),
-                                  surecler: surecler)
+                                  surecler: surecler, olay: isciOlayi(id), kullanim: kullanimOlayi())
         // Yapısal çıktı verilemediyse (şema uyuşmazlığı) aynı oturumu bir kez sürdürüp yalnız sonucu iste
         if !s.basarili, !durdurIstendi, !s.limit, s.hata?.contains("structured_output") == true || s.hata == "error_max_turns" {
+            log("Sonucunu şemaya uygun veremedi (\(s.hata ?? "")); oturum bir kez sürdürülüp yalnız sonuç isteniyor.", is: id)
             let ek = await Self.claude(istek: "Çalışman bitti. Şimdi yalnızca bulgularını şemaya tam uyan yapısal çıktı olarak ver; yeni araştırma yapma. onem ve derleme alanlarında yalnız ASCII kodları kullan (yuksek, orta, dusuk; basarili, basarisiz, denenmedi).",
                                        sistem: Self.isciSistemi(is_, isKlasoru: isKlasoru),
                                        model: is_.rol == .gorev ? ayar.yoneticiModeli : ayar.isciModeli,
@@ -393,7 +494,7 @@ final class GeceAjani: ObservableObject {
                                        gece: klasor,
                                        gunluk: isKlasoru.appendingPathComponent("gunluk.txt"),
                                        oturum: oturum, pidDosyasi: isKlasoru.appendingPathComponent("pid"),
-                                       surecler: surecler, devam: true)
+                                       surecler: surecler, devam: true, olay: isciOlayi(id), kullanim: kullanimOlayi())
             s.maliyet += ek.maliyet
             s.token += ek.token
             if ek.basarili { s.basarili = true; s.yapisalVeri = ek.yapisalVeri; s.hata = nil }
@@ -437,6 +538,17 @@ final class GeceAjani: ObservableObject {
             i.hata = basarili ? (s.basarili ? nil : s.hata) : (self.durdurIstendi ? "Durduruldu" : s.hata ?? "Sonuç yok")
         }
         guncelle { $0.harcanan += s.maliyet; $0.token += s.token }
+        let sure = Int(Date.now.timeIntervalSince(calisma?.isler.first { $0.id == id }?.baslangic ?? .now) / 60)
+        if basarili {
+            var parca = ["\(bulgular.count) bulgu"]
+            if let y = yamaSatir { parca.append("\(y) satır değişiklik") }
+            if let d = Self.derlemeAdi(s.yapisal?["derleme"] as? String) { parca.append("derleme \(d)") }
+            if !s.basarili { parca.append("yapısal sonuç yerine notlar kurtarıldı") }
+            log("Bitti (\(sure) dk, $\(String(format: "%.2f", s.maliyet))): \(parca.joined(separator: ", ")).", is: id)
+        } else {
+            log("Başarısız (\(sure) dk, $\(String(format: "%.2f", s.maliyet))): \(durdurIstendi ? "durduruldu" : s.hata ?? "sonuç yok").", is: id)
+        }
+        if s.limit { log("Kullanım limitine takıldı; yeni iş başlatılmıyor.", is: id) }
     }
 
     // MARK: - Planlama
@@ -457,22 +569,26 @@ final class GeceAjani: ObservableObject {
                 ]
                 c.not = nil
             }
+            log("Görev tek projede: görev ve onu gözden geçirecek inceleme işi doğrudan sıraya alındı.")
             return
         }
 
         let istek = Self.planIstegi(c, tur: tur, klasor: klasor, kalan: kalanButce, isciModeli: ayar.isciModeli)
         let butce = min(2.5, max(0.5, c.butce * 0.1))
         let oturum = UUID().uuidString
+        log("Yönetici (\(ayar.yoneticiModeli)) projeleri inceleyip \(tur == 1 ? "geceyi" : "takip işlerini") planlıyor.")
         let s = await Self.claude(istek: istek, sistem: Self.yoneticiSistemi, model: ayar.yoneticiModeli,
                                   cwd: klasor, ekDizinler: [], sema: Self.planSemasi, butce: butce,
                                   zamanAsimi: 25 * 60, gece: klasor,
                                   gunluk: klasor.appendingPathComponent("plan-\(tur).txt"), oturum: oturum,
-                                  pidDosyasi: klasor.appendingPathComponent("plan.pid"), surecler: surecler)
+                                  pidDosyasi: klasor.appendingPathComponent("plan.pid"), surecler: surecler,
+                                  olay: isciOlayi("plan"), kullanim: kullanimOlayi())
         guncelle { $0.harcanan += s.maliyet; $0.token += s.token }
         if s.limit { limitDoldu = true }
 
         guard let liste = s.yapisal?["isler"] as? [[String: Any]], !liste.isEmpty else {
             guncelle { $0.not = "Plan çıkarılamadı: \(s.hata ?? "boş plan")" }
+            log("Plan çıkarılamadı ($\(String(format: "%.2f", s.maliyet))): \(s.hata ?? "boş plan").")
             return
         }
         if let d = s.yapisal?["dusunce"] as? String {
@@ -492,6 +608,10 @@ final class GeceAjani: ObservableObject {
         let kimlikler = Set(yeniler.map(\.id))
         for i in yeniler.indices where yeniler[i].sonra.map({ !kimlikler.contains($0) }) == true { yeniler[i].sonra = nil }
         guncelle { $0.isler += yeniler; $0.not = nil }
+        log("Plan hazır ($\(String(format: "%.2f", s.maliyet))): \(yeniler.count) iş sıraya alındı.")
+        for y in yeniler {
+            log("Planlandı: \(y.rol.ad) / \(y.proje) — \(y.baslik)\(y.sonra.map { " (\($0) bittikten sonra)" } ?? "").", is: y.id)
+        }
     }
 
     // MARK: - Rapor
@@ -508,6 +628,7 @@ final class GeceAjani: ObservableObject {
                           "ozet": sonuc["ozet"] ?? is_.ozet ?? "", "bulgular": sonuc["bulgular"] ?? []])
         }
         guard !isler.isEmpty else {
+            log("Tamamlanan iş olmadığı için rapor boş.")
             guncelle { $0.rapor = GeceRaporu(ozet: "Bu gece tamamlanan iş olmadı; ayrıntılar işler listesinde.", oneriler: []) }
             return
         }
@@ -528,6 +649,7 @@ final class GeceAjani: ObservableObject {
 
         \(veri)
         """
+        log("Sabah raporu yazılıyor (\(isler.count) işin sonucu, \(ayar.yoneticiModeli)).")
         var rapor: GeceRaporu?
         if !limitDoldu, let s = try? await ClaudeRunner.calistir(istek: istek, model: ayar.yoneticiModeli,
                                                                 sema: Self.raporSemasi, zamanAsimi: 600),
@@ -536,7 +658,12 @@ final class GeceAjani: ObservableObject {
                                   gorevVar: c.gorev != nil)
         }
         // Rapor yazılamazsa (limit, hata): işçilerin bulgularını doğrudan listele
-        if rapor == nil { rapor = Self.duzRapor(isler, c) }
+        if rapor == nil {
+            rapor = Self.duzRapor(isler, c)
+            log("Rapor yazıcısı çalışamadı; işçilerin bulguları olduğu gibi listelendi.")
+        } else {
+            log("Rapor hazır: \(rapor?.oneriler.count ?? 0) madde, \(rapor?.oneriler.filter { $0.isId != nil }.count ?? 0) tanesi uygulanabilir yamalı.")
+        }
         guncelle { $0.rapor = rapor; $0.not = nil }
         if let r = rapor {
             try? Self.markdown(r, c).write(to: klasor.appendingPathComponent("rapor.md"), atomically: true, encoding: .utf8)
@@ -606,6 +733,7 @@ final class GeceAjani: ObservableObject {
         icerik.userInfo = ["sekme": Sekme.gece.rawValue]
         Bildirim.gonder(icerik, id: "gece-\(c.id)")
         guncelle { $0.bildirildi = true }
+        log("Sabah bildirimi gönderildi.")
     }
 
     func yama(_ isId: String, gece: String) -> String {
@@ -641,6 +769,8 @@ final class GeceAjani: ObservableObject {
         g.rapor?.oneriler[i].kararNotu = hata
         kaydetGece(g)
         if hata == nil { Memory.gunlugeEkle("Gece Ajanı önerisi uygulandı (\(o.proje)): \(o.baslik)") }
+        log(hata == nil ? "Uygulandı: \(o.baslik) → \(projeAdi) (yama \(isId))." : "Uygulanamadı: \(o.baslik) — \(hata ?? "")",
+            is: isId, gece: gece)
         return hata
     }
 
@@ -649,6 +779,7 @@ final class GeceAjani: ObservableObject {
               let i = g.rapor?.oneriler.firstIndex(where: { $0.id == oneriId }), let o = g.rapor?.oneriler[i] else { return }
         g.rapor?.oneriler[i].karar = .reddedildi
         kaydetGece(g)
+        log("Reddedildi (bir daha önerilmeyecek): \(o.baslik).", gece: gece)
         var l = Self.reddedilenler()
         l.append(Reddedilen(proje: o.proje, baslik: o.baslik, tarih: .now))
         JSONDosya.yaz(Self.reddedilenlerDosyasi, Array(l.suffix(200)))
@@ -662,6 +793,7 @@ final class GeceAjani: ObservableObject {
         if let k = o.kanit { m += "\n\nKanıt: \(k)" }
         if let i = o.isId { m += "\n\nYama: \(Self.kok.path)/\(gece)/isler/\(i)/yama.diff" }
         m += "\n\nBunu konuşalım: ne düşünüyorsun?"
+        log("Sohbete taşındı: \(o.baslik).", gece: gece)
         AppState.shared.sekme = .sohbet
         AppState.shared.gonder(m)
     }
@@ -687,7 +819,9 @@ final class GeceAjani: ObservableObject {
             p.arguments = ["-i", "-s", "-w", "\(ProcessInfo.processInfo.processIdentifier)"]
             try? p.run()
             uyanik = p
+            log("Mac'in uyuması engellendi (caffeinate); ekran kararabilir.")
         } else {
+            if uyanik != nil { log("Uyku engeli kaldırıldı.") }
             uyanik?.terminate()
             uyanik = nil
         }
@@ -873,14 +1007,17 @@ extension GeceAjani {
         var limit: Bool
     }
 
-    /// Sandbox içinde `claude -p`
+    /// Sandbox içinde `claude -p`. Çıktı akış (stream-json) olarak okunur: her araç kullanımı `olay` ile
+    /// tek cümle olarak bildirilir, abonelik kullanımı `kullanim` ile (5 saatlik, haftalık, reddedildi mi).
     nonisolated static func claude(istek: String, sistem: String, model: String, cwd: URL, ekDizinler: [URL],
                                    sema: String, butce: Double, zamanAsimi: TimeInterval, gece: URL, gunluk: URL,
-                                   oturum: String, pidDosyasi: URL, surecler: SurecListesi, devam: Bool = false) async -> Calisma {
+                                   oturum: String, pidDosyasi: URL, surecler: SurecListesi, devam: Bool = false,
+                                   olay: @escaping @Sendable (String) -> Void = { _ in },
+                                   kullanim: @escaping @Sendable (Double?, Double?, Bool) -> Void = { _, _, _ in }) async -> Calisma {
         guard let claude = ClaudeRunner.yol else {
             return Calisma(basarili: false, maliyet: 0, token: 0, hata: "claude bulunamadı", limit: false)
         }
-        var args = ["-p", profil(gece), claude, "-p", "--output-format", "json", "--model", model,
+        var args = ["-p", profil(gece), claude, "-p", "--output-format", "stream-json", "--verbose", "--model", model,
                     "--strict-mcp-config", "--setting-sources", "", "--permission-mode", "bypassPermissions",
                     devam ? "--resume" : "--session-id", oturum, "--append-system-prompt", sistem, "--json-schema", sema,
                     "--max-budget-usd", String(format: "%.2f", butce)]
@@ -921,17 +1058,45 @@ extension GeceAjani {
                 }
                 let bekci = DispatchWorkItem { if p.isRunning { p.terminate() } }
                 DispatchQueue.global().asyncAfter(deadline: .now() + zamanAsimi, execute: bekci)
-                let veri = cikti.fileHandleForReading.readDataToEndOfFile()
+
+                // Satır satır oku: tam iz gunluk.txt'ye, cümleler olay'a
+                var sonucOlayi: [String: Any]?
+                var reddedildi = false
+                var tampon = Data()
+                let okuyucu = cikti.fileHandleForReading
+                while true {
+                    let d = okuyucu.availableData
+                    if d.isEmpty { break }
+                    try? gunlukYazici?.write(contentsOf: d)
+                    tampon.append(d)
+                    while let nl = tampon.firstIndex(of: 0x0A) {
+                        let satir = tampon.subdata(in: tampon.startIndex..<nl)
+                        tampon.removeSubrange(tampon.startIndex...nl)
+                        guard let j = try? JSONSerialization.jsonObject(with: satir) as? [String: Any] else { continue }
+                        switch j["type"] as? String {
+                        case "result": sonucOlayi = j
+                        case "rate_limit_event":
+                            let bilgi = j["rate_limit_info"] as? [String: Any] ?? [:]
+                            let pencereler = bilgi["unifiedWindows"] as? [String: Any] ?? [:]
+                            let bes = (pencereler["five_hour"] as? [String: Any])?["utilization"] as? Double
+                            let hafta = (pencereler["seven_day"] as? [String: Any])?["utilization"] as? Double
+                            let red = (bilgi["status"] as? String) == "rejected"
+                            if red { reddedildi = true }
+                            kullanim(bes, hafta, red)
+                        default:
+                            for c in olayCumleleri(j, cwd: cwd, gece: gece) { olay(c) }
+                        }
+                    }
+                }
                 p.waitUntilExit()
                 bekci.cancel()
                 surecler.cikar(p)
                 try? FileManager.default.removeItem(at: pidDosyasi)
-                try? gunlukYazici?.write(contentsOf: veri)
                 try? gunlukYazici?.close()
 
-                guard let j = try? JSONSerialization.jsonObject(with: veri) as? [String: Any] else {
+                guard let j = sonucOlayi else {
                     let hata = p.terminationReason == .uncaughtSignal ? "Durduruldu ya da süre doldu" : "Çıktı okunamadı (kod \(p.terminationStatus))"
-                    cont.resume(returning: Calisma(basarili: false, maliyet: 0, token: 0, hata: hata, limit: false))
+                    cont.resume(returning: Calisma(basarili: false, maliyet: 0, token: 0, hata: hata, limit: reddedildi))
                     return
                 }
                 let maliyet = j["total_cost_usd"] as? Double ?? 0
@@ -940,13 +1105,77 @@ extension GeceAjani {
                 let sonuc = j["result"] as? String ?? ""
                 let hataMi = j["is_error"] as? Bool == true
                 let kucuk = sonuc.lowercased()
-                let limit = (j["api_error_status"] as? Int) == 429
+                let limit = reddedildi || (j["api_error_status"] as? Int) == 429
                     || (hataMi && kucuk.contains("limit") && (kucuk.contains("reset") || kucuk.contains("usage")))
                 let yapisal = j["structured_output"].flatMap { try? JSONSerialization.data(withJSONObject: $0) }
                 cont.resume(returning: Calisma(basarili: !hataMi && yapisal != nil, yapisalVeri: yapisal, maliyet: maliyet,
                                                token: token, hata: hataMi ? String((sonuc.isEmpty ? "\(j["subtype"] ?? "hata")" : sonuc).prefix(300)) : nil,
                                                limit: limit))
             }
+        }
+    }
+
+    /// Akıştaki bir olayı günlük cümlelerine çevirir (araç kullanımı, kısa notlar, hatalar)
+    nonisolated static func olayCumleleri(_ j: [String: Any], cwd: URL, gece: URL) -> [String] {
+        func kisa(_ yol: Any?) -> String {
+            var y = yol as? String ?? "?"
+            for kok in [cwd.path + "/", gece.path + "/", Paths.home.path + "/"] where y.hasPrefix(kok) {
+                y = String(y.dropFirst(kok.count)); break
+            }
+            return y
+        }
+        // Komut metnindeki uzun klasör yollarını kısalt: çalışma kopyası ".", gece klasörü "gece", ev "~"
+        func yollariKisalt(_ s: String) -> String {
+            s.replacingOccurrences(of: "cd \(cwd.path) && ", with: "").replacingOccurrences(of: "cd \(cwd.path); ", with: "")
+                .replacingOccurrences(of: cwd.path + "/", with: "").replacingOccurrences(of: cwd.path, with: ".")
+                .replacingOccurrences(of: gece.path + "/", with: "").replacingOccurrences(of: gece.path, with: "gece")
+                .replacingOccurrences(of: Paths.home.path, with: "~")
+        }
+        func kes(_ s: String, _ n: Int) -> String {
+            let t = s.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init)?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            return t.count > n ? String(t.prefix(n)) + "…" : t
+        }
+        let icerik = (j["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+        switch j["type"] as? String {
+        case "assistant":
+            return icerik.compactMap { c -> String? in
+                switch c["type"] as? String {
+                case "text":
+                    let m = kes(c["text"] as? String ?? "", 180)
+                    return m.isEmpty ? nil : "Not: \(m)"
+                case "tool_use":
+                    let g = c["input"] as? [String: Any] ?? [:]
+                    switch c["name"] as? String ?? "" {
+                    case "Read": return "\(kisa(g["file_path"])) dosyasını okudu."
+                    case "Edit", "MultiEdit", "NotebookEdit": return "\(kisa(g["file_path"] ?? g["notebook_path"])) dosyasını düzenledi."
+                    case "Write": return "\(kisa(g["file_path"])) dosyasına yazdı."
+                    case "Bash": return "Komut çalıştırdı: \(kes(yollariKisalt(g["command"] as? String ?? ""), 140))"
+                    case "Grep": return "Kodda \"\(kes(g["pattern"] as? String ?? "", 80))\" aradı."
+                    case "Glob": return "\(kes(g["pattern"] as? String ?? "", 80)) desenine uyan dosyaları listeledi."
+                    case "WebSearch": return "Web'de aradı: \(kes(g["query"] as? String ?? "", 120))"
+                    case "WebFetch": return "Web sayfasını okudu: \(kes(g["url"] as? String ?? "", 120))"
+                    case "Task", "Agent": return "Alt ajan başlattı: \(kes(g["description"] as? String ?? "", 100))"
+                    case "TodoWrite": return "Yapılacaklar listesini güncelledi."
+                    case "StructuredOutput": return "Sonucunu teslim etti."
+                    case let ad: return "\(ad) aracını kullandı."
+                    }
+                default: return nil
+                }
+            }
+        case "user":
+            return icerik.compactMap { c in
+                guard c["type"] as? String == "tool_result", c["is_error"] as? Bool == true else { return nil }
+                let metin = (c["content"] as? String) ?? ((c["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+                // Asıl hata satırı: hata sözcüğü geçen ilk satır, yoksa son satır (çıktının başı çoğu zaman alakasız)
+                let satirlar = metin.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty && !$0.hasPrefix("Exit code") }
+                let anahtar = ["error", "Error", "ERROR", "No such", "not permitted", "denied", "not found", "failed", "Failed", "hata"]
+                let secilen = satirlar.first { s in anahtar.contains { s.contains($0) } } ?? satirlar.last ?? metin
+                return "Son adım hata verdi: \(kes(yollariKisalt(secilen), 150))"
+            }
+        default:
+            return []
         }
     }
 

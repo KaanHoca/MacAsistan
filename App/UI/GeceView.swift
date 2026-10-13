@@ -13,6 +13,7 @@ struct GeceView: View {
                     if let r = c.rapor { RaporGorunumu(c: c, rapor: r) }
                     else if !c.aktif { Text(c.not ?? "Bu gece rapor üretilmedi.").foregroundStyle(.secondary) }
                     if !c.isler.isEmpty { IsListesi(c: c) }
+                    GunlukGorunumu(c: c)
                 }
                 if gece.calisma?.aktif != true { BaslatKutusu() }
             }
@@ -138,6 +139,10 @@ private struct CalismaDurumu: View {
             ProgressView(value: min(c.harcanan, c.butce), total: c.butce) {
                 Text("Bütçe: $\(String(format: "%.2f", c.harcanan)) / $\(Int(c.butce)) · \(c.token.formatted()) token")
                     .font(.caption).monospacedDigit()
+            }
+            if let h = c.kullanimHafta {
+                Text("Abonelik: 5 saatlik pencere %\(Int(((c.kullanim5s ?? 0) * 100).rounded())) · haftalık %\(Int((h * 100).rounded())) (haftalık %\(Int(GeceAjani.haftalikSinir * 100))'a ulaşınca yeni iş başlatılmaz)")
+                    .font(.caption).foregroundStyle(h >= GeceAjani.haftalikSinir ? .orange : .secondary).monospacedDigit()
             }
         }
         .confirmationDialog("Gece Ajanı durdurulsun mu?", isPresented: $durdurSor) {
@@ -320,5 +325,86 @@ private struct YamaSayfasi: View {
             }
         }
         .frame(minWidth: 700, minHeight: 500)
+    }
+}
+
+// MARK: - Günlük
+
+/// Gecenin adım adım günlüğü: yöneticinin kararları ve işçilerin her araç kullanımı, tek cümle
+private struct GunlukGorunumu: View {
+    @ObservedObject private var gece = GeceAjani.shared
+    let c: GeceCalismasi
+    @State private var acik = false
+    /// "" = tümü, "yonetici" = yalnız yönetici, aksi hâlde iş kimliği
+    @State private var suzgec = ""
+
+    private var satirlar: [GeceOlayi] {
+        let l = gece.olaylar
+        switch suzgec {
+        case "": return l
+        case "yonetici": return l.filter { $0.isId == nil }
+        default: return l.filter { $0.isId == suzgec }
+        }
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $acik) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Picker("Göster", selection: $suzgec) {
+                        Text("Tümü").tag("")
+                        Text("Yönetici").tag("yonetici")
+                        Text("Planlayıcı").tag("plan")
+                        ForEach(c.isler) { Text("\($0.id) · \($0.baslik)").lineLimit(1).tag($0.id) }
+                    }
+                    .frame(maxWidth: 420)
+                    Spacer()
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([GeceAjani.gunlukDosyasi(c.id)])
+                    } label: { Label("Dosyayı göster", systemImage: "folder") }
+                    .controlSize(.small)
+                }
+                ScrollViewReader { kaydir in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(satirlar.suffix(3000)) { o in
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(o.zaman, format: .dateTime.hour().minute().second())
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    Text(etiket(o.isId))
+                                        .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                                        .frame(width: 90, alignment: .leading).lineLimit(1)
+                                    Text(o.metin).font(.callout)
+                                        .foregroundStyle(o.metin.hasPrefix("Son adım hata") || o.metin.hasPrefix("Başarısız") ? .orange : .primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .id(o.id)
+                            }
+                        }
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 380)
+                    .onChange(of: gece.olaylar.count) { _, _ in
+                        // Gece sürerken en yeni satıra in
+                        if c.aktif, let son = satirlar.last { kaydir.scrollTo(son.id, anchor: .bottom) }
+                    }
+                    .onAppear { if let son = satirlar.last { kaydir.scrollTo(son.id, anchor: .bottom) } }
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            Label("Günlük (\(gece.olaylar.count) adım)", systemImage: "list.bullet.rectangle").font(.headline)
+        }
+        .padding(14)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+        .onAppear { acik = c.aktif }
+    }
+
+    private func etiket(_ isId: String?) -> String {
+        guard let isId else { return "Yönetici" }
+        if isId == "plan" { return "Planlayıcı" }
+        guard let i = c.isler.first(where: { $0.id == isId }) else { return isId }
+        return "\(isId) \(i.rol.ad)"
     }
 }

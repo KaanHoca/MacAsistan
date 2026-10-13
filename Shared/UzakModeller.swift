@@ -126,7 +126,7 @@ struct UzakIstek: Codable {
         // Ben
         case ben, benKaydet, ayarlarKaydet
         // Gece Ajanı
-        case geceBaslat, geceDurdur, geceKarar, geceYama
+        case geceBaslat, geceDurdur, geceKarar, geceYama, geceGunlugu
     }
     var tip: Tip
     var istekId: String? = nil
@@ -173,6 +173,7 @@ struct UzakYanit: Codable {
     var metin2: String? = nil           // öğrenilenler
     var liste: [String]? = nil          // proje adları
     var mesajlar: [SohbetMesaji]? = nil // arşiv sohbeti
+    var geceOlaylari: [GeceOlayi]? = nil  // geceGunlugu
 }
 
 /// Telefondan değiştirilebilen ayarlar
