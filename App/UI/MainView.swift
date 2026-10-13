@@ -3,6 +3,7 @@ import SwiftUI
 struct MainView: View {
     @EnvironmentObject var state: AppState
     @ObservedObject private var terminal = TerminalYonetici.shared
+    @ObservedObject private var gece = GeceAjani.shared
 
     var body: some View {
         NavigationSplitView {
@@ -22,6 +23,10 @@ struct MainView: View {
                                 .background((terminal.calisanSayisi > 0 ? SwiftUI.Color.orange : .secondary).opacity(0.25), in: Capsule())
                                 .help("\(terminal.acikSayisi) terminal açık")
                         }
+                        if s == .gece, let c = gece.calisma, c.aktif {
+                            Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.indigo)
+                                .help("Gece Ajanı çalışıyor")
+                        }
                         if s == .gorevler, !state.acikGorevler.isEmpty {
                             Text("\(state.acikGorevler.count)").font(.caption).foregroundStyle(.secondary)
                         }
@@ -38,6 +43,7 @@ struct MainView: View {
             case .terminal: TerminalSekmesi().environmentObject(terminal)
             case .gorevler: GorevlerView()
             case .ben: BenView()
+            case .gece: GeceView()
             }
         }
     }

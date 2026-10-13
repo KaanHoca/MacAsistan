@@ -51,7 +51,8 @@ final class UzakSunucu {
         dinleyici = d
 
         // Durum değişince bağlı telefonlara gönder (sık değişir: biriktir, aynıysa gönderme)
-        AppState.shared.objectWillChange.merge(with: TerminalYonetici.shared.objectWillChange)
+        AppState.shared.objectWillChange.merge(with: TerminalYonetici.shared.objectWillChange,
+                                               GeceAjani.shared.objectWillChange)
             .debounce(for: .milliseconds(400), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.yayinla() }
             .store(in: &izleme)
@@ -329,6 +330,31 @@ final class UzakSunucu {
             JSONDosya.yaz(Paths.ayarlar, s.ayarlar)
             if mailAcildi { s.mailTara() }
             tamam()
+
+        // Gece Ajanı
+        case .geceBaslat:
+            let g = GeceAjani.shared
+            if let h = g.baslat(projeler: istek.projeler ?? [], gorev: istek.metin, sabah: istek.zaman ?? g.varsayilanSabah()) {
+                return hata(h)
+            }
+            tamam()
+        case .geceDurdur:
+            GeceAjani.shared.durdur(); tamam()
+        case .geceKarar:
+            guard let gece = istek.gece, let o = istek.oneriId else { return hata("Öneri yok") }
+            switch istek.islem {
+            case "uygula":
+                Task {
+                    if let h = await GeceAjani.shared.uygula(o, gece: gece) { hata(h) } else { tamam() }
+                }
+            case "reddet": GeceAjani.shared.reddet(o, gece: gece); tamam()
+            case "konus": GeceAjani.shared.konus(o, gece: gece); tamam()
+            default: hata("Bilinmeyen işlem")
+            }
+        case .geceYama:
+            guard let gece = istek.gece, let o = istek.oneriId,
+                  let isId = GeceAjani.oku(gece)?.rapor?.oneriler.first(where: { $0.id == o })?.isId else { return hata("Yama yok") }
+            veriGonder(metin: String(GeceAjani.shared.yama(isId, gece: gece).prefix(200_000)))
         }
     }
 
@@ -415,7 +441,8 @@ final class UzakSunucu {
             beyinDurumu: s.beyinDurumu.rawValue,
             beyinNotu: s.beyinNotu,
             hookKurulu: s.hookKurulu,
-            erisimIzni: s.erisimIzni)
+            erisimIzni: s.erisimIzni,
+            gece: GeceAjani.shared.calisma)
     }
 
     private func yayinla() {

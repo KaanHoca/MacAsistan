@@ -125,6 +125,8 @@ struct UzakIstek: Codable {
         case canliBaslat, canliBoyut, canliBitir  // canlı terminal yayını (baytlar ikili WebSocket çerçevesiyle)
         // Ben
         case ben, benKaydet, ayarlarKaydet
+        // Gece Ajanı
+        case geceBaslat, geceDurdur, geceKarar, geceYama
     }
     var tip: Tip
     var istekId: String? = nil
@@ -153,6 +155,10 @@ struct UzakIstek: Codable {
     var apnsOrtam: String? = nil    // "development" | "production"
     var laBaslatToken: String? = nil   // apnsKaydet: canlı kartı push ile başlatma adresi (iOS 17.2+)
     var laToken: String? = nil         // apnsKaydet: açık canlı kartın güncelleme adresi; "" = kart kapandı
+    var projeler: [String]? = nil      // geceBaslat
+    var zaman: Date? = nil             // geceBaslat: sabah saati
+    var gece: String? = nil            // geceKarar / geceYama: gecenin kimliği
+    var oneriId: String? = nil         // geceKarar / geceYama (islem: uygula, reddet, konus)
 }
 
 /// Mac'ten telefona
@@ -217,6 +223,8 @@ struct UzakDurum: Codable, Equatable {
     var beyinNotu: String?
     var hookKurulu: Bool
     var erisimIzni: Bool
+    // Gece Ajanı: çalışan ya da son gece
+    var gece: GeceCalismasi? = nil
 }
 
 struct UzakArsiv: Codable, Equatable, Identifiable {

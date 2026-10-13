@@ -1,0 +1,987 @@
+import AppKit
+import Foundation
+import IOKit.ps
+import UserNotifications
+
+/// Gece Ajanı: sen uyurken seçtiğin projelerin yalıtılmış kopyalarında Claude Code işçileri çalıştırır.
+///
+/// Güvenlik (üç katman):
+/// 1. Projeler `~/.macasistan/gece/<gece>/kopyalar` altına APFS klonu olarak kopyalanır (ek disk yeri neredeyse sıfır),
+///    kopyada `git remote` silinir.
+/// 2. Her işçi `sandbox-exec` içinde çalışır: ev klasörüne yazma kapalı (gece klasörü ve önbellekler hariç),
+///    başka süreçlere sinyal ve Apple Event gönderemez, uzak eşleme anahtarlarını ve ~/.ssh'yi okuyamaz.
+/// 3. Claude Code izin kuralları: push, deploy, curl, ssh, kill, tmux… yasak.
+///
+/// Gerçek projeye yalnız sabah sen "Uygula" dediğinde, MacAsistan'ın kendisi (`git apply`) yazar.
+@MainActor
+final class GeceAjani: ObservableObject {
+    static let shared = GeceAjani()
+
+    struct Ayar: Codable {
+        /// Gecelik bütçe, API eşdeğeri USD (abonelik limitinden harcanan payın ölçüsü)
+        var butce: Double = 15
+        var isciModeli = "sonnet"
+        var yoneticiModeli = "opus"
+        var esZamanli = 2
+        var sabahSaat = 7
+        var sabahDakika = 30
+        var sonProjeler: [String] = []
+
+        init() {}
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let v = Ayar()
+            butce = try c.decodeIfPresent(Double.self, forKey: .butce) ?? v.butce
+            isciModeli = try c.decodeIfPresent(String.self, forKey: .isciModeli) ?? v.isciModeli
+            yoneticiModeli = try c.decodeIfPresent(String.self, forKey: .yoneticiModeli) ?? v.yoneticiModeli
+            esZamanli = try c.decodeIfPresent(Int.self, forKey: .esZamanli) ?? v.esZamanli
+            sabahSaat = try c.decodeIfPresent(Int.self, forKey: .sabahSaat) ?? v.sabahSaat
+            sabahDakika = try c.decodeIfPresent(Int.self, forKey: .sabahDakika) ?? v.sabahDakika
+            sonProjeler = try c.decodeIfPresent([String].self, forKey: .sonProjeler) ?? v.sonProjeler
+        }
+    }
+
+    @Published private(set) var calisma: GeceCalismasi?
+    /// Eski gecelerin kimlikleri, yeniden eskiye
+    @Published private(set) var gecmis: [String] = []
+    @Published var ayar = Ayar() { didSet { JSONDosya.yaz(Self.ayarDosyasi, ayar) } }
+    /// Gösterilen gece (varsayılan: son gece)
+    @Published var secili: GeceCalismasi?
+
+    nonisolated static var kok: URL { Paths.root.appendingPathComponent("gece") }
+    private static var ayarDosyasi: URL { kok.appendingPathComponent("ayarlar.json") }
+    private static var reddedilenlerDosyasi: URL { kok.appendingPathComponent("reddedilenler.json") }
+    private var klasor: URL? { calisma.map { Self.kok.appendingPathComponent($0.id) } }
+
+    private var uyanik: Process?
+    private let surecler = SurecListesi()
+    private var durdurIstendi = false
+    private var limitDoldu = false
+    private var yurutuluyor = false
+    /// Çalışan işlere ayrılmış bütçe (bitince harcanan gerçek maliyetle değişir)
+    private var ayrilan: [String: Double] = [:]
+    private var zamanlayici: Timer?
+
+    private struct Reddedilen: Codable { var proje: String; var baslik: String; var tarih: Date }
+
+    private init() {}
+
+    // MARK: - Açılış
+
+    func hazirla() {
+        try? FileManager.default.createDirectory(at: Self.kok, withIntermediateDirectories: true)
+        ayar = JSONDosya.oku(Self.ayarDosyasi, Ayar.self) ?? Ayar()
+        gecmisiYukle()
+        if let son = gecmis.first { calisma = Self.oku(son) }
+        secili = calisma
+        Task.detached(priority: .background) { Self.eskileriTemizle() }
+
+        // Uygulama gece yarıda kapandıysa (güncelleme, çökme) kaldığı yerden sür
+        if var c = calisma, c.aktif {
+            if Date.now >= c.sabah {
+                c.not = "MacAsistan kapandığı için yarıda kaldı"
+                for i in c.isler.indices where c.isler[i].durum == .calisiyor || c.isler[i].durum == .sirada {
+                    c.isler[i].durum = .atlandi
+                }
+                c.durum = c.isler.contains { $0.durum == .bitti } ? .raporYaziliyor : .hata
+                calisma = c
+                kaydet()
+                if c.durum == .raporYaziliyor { Task { await yurut() } }
+            } else {
+                Self.yetimleriDurdur(Self.kok.appendingPathComponent(c.id))
+                for i in c.isler.indices where c.isler[i].durum == .calisiyor {
+                    c.isler[i].durum = .sirada
+                    c.isler[i].baslangic = nil
+                }
+                c.not = "MacAsistan yeniden açıldı; kaldığı yerden sürüyor"
+                calisma = c
+                kaydet()
+                Task { await yurut() }
+            }
+        }
+
+        zamanlayici = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
+            MainActor.assumeIsolated { GeceAjani.shared.sabahKontrol() }
+        }
+        sabahKontrol()
+    }
+
+    private func gecmisiYukle() {
+        let icerik = (try? FileManager.default.contentsOfDirectory(at: Self.kok, includingPropertiesForKeys: nil)) ?? []
+        gecmis = icerik.filter { FileManager.default.fileExists(atPath: $0.appendingPathComponent("calisma.json").path) }
+            .map(\.lastPathComponent).sorted(by: >)
+    }
+
+    static func oku(_ id: String) -> GeceCalismasi? {
+        JSONDosya.oku(kok.appendingPathComponent(id).appendingPathComponent("calisma.json"), GeceCalismasi.self)
+    }
+
+    func goster(_ id: String) {
+        secili = id == calisma?.id ? calisma : Self.oku(id)
+    }
+
+    private func kaydet() {
+        guard let c = calisma else { return }
+        JSONDosya.yaz(Self.kok.appendingPathComponent(c.id).appendingPathComponent("calisma.json"), c)
+        if secili == nil || secili?.id == c.id { secili = c }
+    }
+
+    private func guncelle(_ degis: (inout GeceCalismasi) -> Void) {
+        guard var c = calisma else { return }
+        degis(&c)
+        calisma = c
+        kaydet()
+    }
+
+    private func isGuncelle(_ id: String, _ degis: (inout GeceIsi) -> Void) {
+        guncelle { c in
+            if let i = c.isler.firstIndex(where: { $0.id == id }) { degis(&c.isler[i]) }
+        }
+    }
+
+    // MARK: - Başlat / durdur
+
+    /// Varsayılan sabah: bir sonraki ayarlı saat
+    func varsayilanSabah() -> Date {
+        let tk = Calendar.current
+        var b = tk.dateComponents([.year, .month, .day], from: .now)
+        b.hour = ayar.sabahSaat; b.minute = ayar.sabahDakika
+        let bugun = tk.date(from: b) ?? .now
+        return bugun > .now.addingTimeInterval(3600) ? bugun : tk.date(byAdding: .day, value: 1, to: bugun) ?? bugun
+    }
+
+    var sarjda: Bool {
+        guard let bilgi = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let tur = IOPSGetProvidingPowerSourceType(bilgi)?.takeUnretainedValue() as String? else { return true }
+        return tur == kIOPMACPowerKey
+    }
+
+    static var bosDiskGB: Double {
+        let v = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return Double(v?.volumeAvailableCapacityForImportantUsage ?? 0) / 1_073_741_824
+    }
+
+    /// Hata metni döner; nil = başladı
+    @discardableResult
+    func baslat(projeler: [String], gorev: String?, sabah: Date) -> String? {
+        if calisma?.aktif == true { return "Zaten çalışan bir gece var." }
+        if projeler.isEmpty { return "En az bir proje seç." }
+        if ClaudeRunner.yol == nil { return "claude komutu bulunamadı." }
+        if sabah < .now.addingTimeInterval(30 * 60) { return "Sabah saati en az 30 dakika sonra olmalı." }
+        if Self.bosDiskGB < 10 { return "Diskte 10 GB'tan az boş yer var." }
+
+        let bicim = DateFormatter()
+        bicim.dateFormat = "yyyy-MM-dd_HHmm"
+        let id = bicim.string(from: .now)
+        let k = Self.kok.appendingPathComponent(id)
+        try? FileManager.default.createDirectory(at: k.appendingPathComponent("isler"), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: k.appendingPathComponent("kopyalar"), withIntermediateDirectories: true)
+
+        let g = gorev?.trimmingCharacters(in: .whitespacesAndNewlines)
+        calisma = GeceCalismasi(id: id, baslangic: .now, sabah: sabah, gorev: (g?.isEmpty ?? true) ? nil : g,
+                                projeler: projeler, butce: ayar.butce)
+        secili = calisma
+        ayar.sonProjeler = projeler
+        kaydet()
+        gecmisiYukle()
+        Task { await yurut() }
+        return nil
+    }
+
+    /// Çalışan işçileri durdurur; bitenlerden hemen rapor yazılır
+    func durdur() {
+        guard calisma?.aktif == true else { return }
+        durdurIstendi = true
+        surecler.hepsiniDurdur()
+        guncelle { $0.not = "Durduruldu; bitenlerden rapor yazılıyor" }
+    }
+
+    // MARK: - Ana döngü
+
+    private func yurut() async {
+        guard !yurutuluyor, let klasor else { return }
+        yurutuluyor = true
+        defer { yurutuluyor = false }
+        durdurIstendi = false
+        limitDoldu = false
+        uyanikTut(true)
+
+        if calisma?.durum == .hazirlaniyor {
+            await hazirlik(klasor)
+            guncelle { $0.durum = .planlaniyor }
+        }
+        if calisma?.durum == .planlaniyor, !durdurIstendi {
+            await planla(tur: 1)
+            guncelle { $0.durum = .calisiyor }
+        }
+        if calisma?.durum == .calisiyor || calisma?.durum == .planlaniyor {
+            await isleriYurut()
+            guncelle { c in
+                for i in c.isler.indices where c.isler[i].durum == .sirada { c.isler[i].durum = .atlandi }
+                c.durum = .raporYaziliyor
+            }
+        }
+        if calisma?.durum == .raporYaziliyor {
+            await raporYaz()
+            let erken = durdurIstendi
+            guncelle { c in
+                c.durum = .bitti
+                c.bitti = .now
+                c.not = erken ? "Erken durduruldu" : (limitDoldu ? "Kullanım limiti dolduğu için erken bitti" : nil)
+                if erken { c.bildirildi = true }
+            }
+            sabahKontrol()
+        }
+        uyanikTut(false)
+        Self.derlemeCiktilariniSil(klasor)
+    }
+
+    private func hazirlik(_ klasor: URL) async {
+        guard let c = calisma else { return }
+        try? Self.profil(klasor).write(to: klasor.appendingPathComponent("gece.sb"), atomically: true, encoding: .utf8)
+        var hazirlar: [String] = []
+        for p in c.projeler {
+            guncelle { $0.not = "\(p) kopyalanıyor" }
+            let kaynak = Paths.projeler.appendingPathComponent(p)
+            let hedef = klasor.appendingPathComponent("kopyalar").appendingPathComponent(p)
+            let hata = await Self.arkaPlanda { () -> String? in
+                do {
+                    if !FileManager.default.fileExists(atPath: hedef.path) { try Self.kopyala(kaynak, hedef) }
+                    return Self.tabanHazirla(hedef)
+                } catch { return error.localizedDescription }
+            }
+            if let hata { guncelle { $0.not = "\(p) kopyalanamadı: \(hata)" } } else { hazirlar.append(p) }
+        }
+        guncelle { $0.projeler = hazirlar; $0.not = nil }
+    }
+
+    private func isleriYurut() async {
+        while !durdurIstendi {
+            guard let c = calisma else { return }
+            let calisanlar = c.isler.filter { $0.durum == .calisiyor }
+            let zamanVar = Date.now < c.sabah.addingTimeInterval(-20 * 60)
+            let butceVar = kalanButce >= 0.4
+            let diskVar = Self.bosDiskGB >= 8
+
+            // Bağımlı olduğu iş başarısızsa atla
+            for is_ in c.isler where is_.durum == .sirada {
+                if let s = is_.sonra, let o = c.isler.first(where: { $0.id == s }), [.basarisiz, .atlandi].contains(o.durum) {
+                    isGuncelle(is_.id) { $0.durum = .atlandi; $0.hata = "Bağlı olduğu iş tamamlanamadı" }
+                }
+            }
+
+            if zamanVar, butceVar, !limitDoldu, calisanlar.count < max(1, ayar.esZamanli),
+               let sec = secilebilir(c, calisanlar: calisanlar, diskVar: diskVar) {
+                let id = sec.id
+                isGuncelle(id) { $0.durum = .calisiyor; $0.baslangic = .now; $0.hata = nil }
+                Task { await self.isCalistir(id) }
+                continue
+            }
+
+            if calisanlar.isEmpty {
+                let siradaVar = calisma?.isler.contains { $0.durum == .sirada } ?? false
+                if !zamanVar || !butceVar || limitDoldu { break }
+                if !siradaVar {
+                    // Serbest modda bütçe ve zaman kaldıysa: ilk turun bulgularına göre takip işleri
+                    let ikinciTurYapildi = c.isler.contains { $0.id.hasPrefix("t2-") }
+                    let kalanSaat = c.sabah.timeIntervalSinceNow / 3600
+                    if c.gorev == nil, !ikinciTurYapildi, kalanButce > c.butce * 0.25, kalanSaat > 1.5 {
+                        await planla(tur: 2)
+                        if calisma?.isler.contains(where: { $0.durum == .sirada }) == true { continue }
+                    }
+                    break
+                }
+                if !diskVar { guncelle { $0.not = "Diskte yer azaldı; ağır işler atlanıyor" } ; break }
+            }
+            try? await Task.sleep(for: .seconds(3))
+        }
+        // Durdurulduysa çalışanların bitmesini bekle (süreçler sonlandırıldı, sonuçları kaydedilsin)
+        while calisma?.isler.contains(where: { $0.durum == .calisiyor }) == true {
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private func secilebilir(_ c: GeceCalismasi, calisanlar: [GeceIsi], diskVar: Bool) -> GeceIsi? {
+        let agirCalisiyor = calisanlar.contains { $0.rol.agir }
+        return c.isler.first { is_ in
+            guard is_.durum == .sirada else { return false }
+            if let s = is_.sonra, c.isler.first(where: { $0.id == s })?.durum != .bitti { return false }
+            if is_.rol.agir && (agirCalisiyor || !diskVar) { return false }
+            return true
+        }
+    }
+
+    private var kalanButce: Double {
+        guard let c = calisma else { return 0 }
+        return c.butce - c.harcanan - ayrilan.values.reduce(0, +) - raporPayi
+    }
+
+    private var raporPayi: Double {
+        guard let c = calisma else { return 0 }
+        return max(0.6, c.butce * 0.06)
+    }
+
+    private static func tavan(_ r: GeceIsi.Rol) -> Double {
+        switch r {
+        case .gorev: 0.45
+        case .deney: 0.15
+        case .inceleme: 0.12
+        case .kesif: 0.10
+        case .arastirma, .sorgu: 0.08
+        }
+    }
+
+    private static func sure(_ r: GeceIsi.Rol) -> TimeInterval {
+        switch r {
+        case .gorev: 4 * 3600
+        case .deney: 90 * 60
+        case .inceleme: 60 * 60
+        case .kesif, .arastirma, .sorgu: 45 * 60
+        }
+    }
+
+    // MARK: - İşçi
+
+    private func isCalistir(_ id: String) async {
+        guard let klasor, let c = calisma, let is_ = c.isler.first(where: { $0.id == id }) else { return }
+        let isKlasoru = klasor.appendingPathComponent("isler").appendingPathComponent(id)
+        let calismaKlasoru: URL
+        if let s = is_.sonra {
+            // İnceleme, incelediği işin kopyasında çalışır (düzeltmeleri aynı yamaya eklenir)
+            calismaKlasoru = klasor.appendingPathComponent("isler").appendingPathComponent(s).appendingPathComponent("kopya")
+        } else {
+            calismaKlasoru = isKlasoru.appendingPathComponent("kopya")
+        }
+        let taban = klasor.appendingPathComponent("kopyalar").appendingPathComponent(is_.proje)
+        let hazirHata = await Self.arkaPlanda { () -> String? in
+            let fm = FileManager.default
+            try? fm.createDirectory(at: isKlasoru, withIntermediateDirectories: true)
+            if is_.sonra == nil {
+                try? fm.removeItem(at: calismaKlasoru)   // yarıda kalmış eski deneme
+                guard fm.fileExists(atPath: taban.path) else { return "Proje kopyası yok" }
+                let s = Self.komut("/bin/cp", ["-c", "-R", taban.path, calismaKlasoru.path])
+                if s.kod != 0 { return "Kopya klonlanamadı: \(s.cikti.prefix(200))" }
+            }
+            return nil
+        }
+        if let hazirHata {
+            isGuncelle(id) { $0.durum = .basarisiz; $0.hata = hazirHata; $0.bitis = .now }
+            return
+        }
+
+        let butce = max(0.4, min(c.butce * Self.tavan(is_.rol), kalanButce))
+        ayrilan[id] = butce
+        let kalanSure = c.sabah.timeIntervalSinceNow - 15 * 60
+        let oturum = UUID().uuidString
+        isGuncelle(id) { $0.oturum = oturum }
+
+        let istek = Self.isciIstegi(is_, calisma: c, isKlasoru: isKlasoru, calismaKlasoru: calismaKlasoru)
+        var s = await Self.claude(istek: istek, sistem: Self.isciSistemi(is_, isKlasoru: isKlasoru),
+                                  model: is_.rol == .gorev ? ayar.yoneticiModeli : ayar.isciModeli,
+                                  cwd: calismaKlasoru, ekDizinler: [isKlasoru], sema: Self.isciSemasi,
+                                  butce: butce * 1.25, zamanAsimi: max(300, min(Self.sure(is_.rol), kalanSure)),
+                                  profil: klasor.appendingPathComponent("gece.sb"),
+                                  gunluk: isKlasoru.appendingPathComponent("gunluk.txt"),
+                                  oturum: oturum, pidDosyasi: isKlasoru.appendingPathComponent("pid"),
+                                  surecler: surecler)
+        // Yapısal çıktı verilemediyse (şema uyuşmazlığı) aynı oturumu bir kez sürdürüp yalnız sonucu iste
+        if !s.basarili, !durdurIstendi, !s.limit, s.hata?.contains("structured_output") == true || s.hata == "error_max_turns" {
+            let ek = await Self.claude(istek: "Çalışman bitti. Şimdi yalnızca bulgularını şemaya tam uyan yapısal çıktı olarak ver; yeni araştırma yapma. onem ve derleme alanlarında yalnız ASCII kodları kullan (yuksek, orta, dusuk; basarili, basarisiz, denenmedi).",
+                                       sistem: Self.isciSistemi(is_, isKlasoru: isKlasoru),
+                                       model: is_.rol == .gorev ? ayar.yoneticiModeli : ayar.isciModeli,
+                                       cwd: calismaKlasoru, ekDizinler: [isKlasoru], sema: Self.isciSemasi,
+                                       butce: max(0.3, butce * 0.2), zamanAsimi: 600,
+                                       profil: klasor.appendingPathComponent("gece.sb"),
+                                       gunluk: isKlasoru.appendingPathComponent("gunluk.txt"),
+                                       oturum: oturum, pidDosyasi: isKlasoru.appendingPathComponent("pid"),
+                                       surecler: surecler, devam: true)
+            s.maliyet += ek.maliyet
+            s.token += ek.token
+            if ek.basarili { s.basarili = true; s.yapisalVeri = ek.yapisalVeri; s.hata = nil }
+        }
+        ayrilan[id] = nil
+
+        // Yama: kopyadaki tüm değişiklikler (gece-taban'a göre)
+        let profil = klasor.appendingPathComponent("gece.sb")
+        let yamaSatir = await Self.arkaPlanda { Self.yamaCikar(calismaKlasoru, hedef: isKlasoru.appendingPathComponent("yama.diff"), profil: profil) }
+        if is_.sonra != nil, let s = is_.sonra, let yamaSatir {
+            // İnceleme yamayı düzelttiyse görevin yaması da güncel olsun
+            try? FileManager.default.removeItem(at: klasor.appendingPathComponent("isler/\(s)/yama.diff"))
+            try? FileManager.default.copyItem(at: isKlasoru.appendingPathComponent("yama.diff"),
+                                              to: klasor.appendingPathComponent("isler/\(s)/yama.diff"))
+            isGuncelle(s) { $0.yamaSatir = yamaSatir }
+        }
+
+        var bulgular: [[String: Any]] = []
+        var ozet = s.yapisal?["ozet"] as? String
+        if let b = s.yapisal?["bulgular"] as? [[String: Any]] { bulgular = b }
+        if ozet == nil, let notlar = try? String(contentsOf: isKlasoru.appendingPathComponent("notlar.md"), encoding: .utf8),
+           !notlar.isEmpty {
+            // Bütçe ya da süre dolduysa ilerledikçe tuttuğu notlar
+            ozet = String(notlar.prefix(4000))
+        }
+        let kayit: [String: Any] = ["ozet": ozet ?? "", "bulgular": bulgular, "derleme": Self.derlemeAdi(s.yapisal?["derleme"] as? String) ?? ""]
+        if let veri = try? JSONSerialization.data(withJSONObject: kayit, options: [.prettyPrinted]) {
+            try? veri.write(to: isKlasoru.appendingPathComponent("sonuc.json"))
+        }
+
+        if s.limit { limitDoldu = true; guncelle { $0.not = "Kullanım limiti doldu; yeni iş başlatılmıyor" } }
+        let basarili = s.basarili || ozet != nil
+        isGuncelle(id) { i in
+            i.bitis = .now
+            i.maliyet = s.maliyet
+            i.token = s.token
+            i.ozet = ozet.map { String($0.prefix(600)) }
+            i.derleme = Self.derlemeAdi(s.yapisal?["derleme"] as? String)
+            if is_.sonra == nil { i.yamaSatir = yamaSatir }
+            i.durum = basarili ? .bitti : .basarisiz
+            i.hata = basarili ? (s.basarili ? nil : s.hata) : (self.durdurIstendi ? "Durduruldu" : s.hata ?? "Sonuç yok")
+        }
+        guncelle { $0.harcanan += s.maliyet; $0.token += s.token }
+    }
+
+    // MARK: - Planlama
+
+    private func planla(tur: Int) async {
+        guard let klasor, let c = calisma, !c.projeler.isEmpty else { return }
+        guncelle { $0.not = tur == 1 ? "Gece planlanıyor" : "İlk turun bulgularına göre takip işleri planlanıyor" }
+
+        // Tek projede görev: planlayıcıya gerek yok
+        if tur == 1, let g = c.gorev, c.projeler.count == 1 {
+            let p = c.projeler[0]
+            guncelle { c in
+                c.isler = [
+                    GeceIsi(id: "t1-1", rol: .gorev, proje: p, baslik: String(g.prefix(80)), talimat: g),
+                    GeceIsi(id: "t1-2", rol: .inceleme, proje: p, baslik: "Görevin gözden geçirilmesi",
+                            talimat: "Görev işçisinin yaptığı değişikliği eleştirel gözle incele (git diff gece-taban). Derle ve test et; hata, eksik ya da istenmeyen değişiklik varsa düzelt. Neyi neden değiştirdiğini yaz.",
+                            sonra: "t1-1"),
+                ]
+                c.not = nil
+            }
+            return
+        }
+
+        let istek = Self.planIstegi(c, tur: tur, klasor: klasor, kalan: kalanButce, isciModeli: ayar.isciModeli)
+        let butce = min(2.5, max(0.5, c.butce * 0.1))
+        let oturum = UUID().uuidString
+        let s = await Self.claude(istek: istek, sistem: Self.yoneticiSistemi, model: ayar.yoneticiModeli,
+                                  cwd: klasor, ekDizinler: [], sema: Self.planSemasi, butce: butce,
+                                  zamanAsimi: 25 * 60, profil: klasor.appendingPathComponent("gece.sb"),
+                                  gunluk: klasor.appendingPathComponent("plan-\(tur).txt"), oturum: oturum,
+                                  pidDosyasi: klasor.appendingPathComponent("plan.pid"), surecler: surecler)
+        guncelle { $0.harcanan += s.maliyet; $0.token += s.token }
+        if s.limit { limitDoldu = true }
+
+        guard let liste = s.yapisal?["isler"] as? [[String: Any]], !liste.isEmpty else {
+            guncelle { $0.not = "Plan çıkarılamadı: \(s.hata ?? "boş plan")" }
+            return
+        }
+        if let d = s.yapisal?["dusunce"] as? String {
+            try? d.write(to: klasor.appendingPathComponent("plan-\(tur)-dusunce.md"), atomically: true, encoding: .utf8)
+        }
+        let enFazla = tur == 1 ? max(3, min(10, Int(c.butce / 1.5))) : 4
+        var yeniler: [GeceIsi] = []
+        for (n, m) in liste.prefix(enFazla).enumerated() {
+            guard let rolHam = m["rol"] as? String, let rol = GeceIsi.Rol(rawValue: rolHam),
+                  let proje = m["proje"] as? String, c.projeler.contains(proje),
+                  let baslik = m["baslik"] as? String, let talimat = m["talimat"] as? String else { continue }
+            var sonra: String?
+            if let no = m["sonra"] as? Int, no >= 1, no <= n { sonra = "t\(tur)-\(no)" }
+            yeniler.append(GeceIsi(id: "t\(tur)-\(n + 1)", rol: rol, proje: proje, baslik: baslik, talimat: talimat, sonra: sonra))
+        }
+        // Atlanan maddeler yüzünden kopan bağımlılıkları temizle
+        let kimlikler = Set(yeniler.map(\.id))
+        for i in yeniler.indices where yeniler[i].sonra.map({ !kimlikler.contains($0) }) == true { yeniler[i].sonra = nil }
+        guncelle { $0.isler += yeniler; $0.not = nil }
+    }
+
+    // MARK: - Rapor
+
+    private func raporYaz() async {
+        guard let klasor, let c = calisma else { return }
+        guncelle { $0.not = "Sabah raporu yazılıyor" }
+        var isler: [[String: Any]] = []
+        for is_ in c.isler where is_.durum == .bitti || is_.ozet != nil {
+            let sonuc = (try? Data(contentsOf: klasor.appendingPathComponent("isler/\(is_.id)/sonuc.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            isler.append(["isId": is_.id, "rol": is_.rol.rawValue, "proje": is_.proje, "baslik": is_.baslik,
+                          "talimat": is_.talimat, "yamaSatir": is_.yamaSatir ?? 0, "derleme": is_.derleme ?? "",
+                          "ozet": sonuc["ozet"] ?? is_.ozet ?? "", "bulgular": sonuc["bulgular"] ?? []])
+        }
+        guard !isler.isEmpty else {
+            guncelle { $0.rapor = GeceRaporu(ozet: "Bu gece tamamlanan iş olmadı; ayrıntılar işler listesinde.", oneriler: []) }
+            return
+        }
+        let veri = (try? JSONSerialization.data(withJSONObject: isler, options: [.prettyPrinted]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let istek = """
+        Gece işçilerinin sonuçları aşağıda (JSON). Bunlardan kullanıcının sabah okuyacağı raporu çıkar.
+
+        Kurallar:
+        - Tekrarları birleştir, önemsizleri at. En fazla 12 öneri; en önemliler başta.
+        - "sorgu" türünden en fazla 3 madde; yalnız kanıtı güçlü olanlar. Ton saygılı ve meraklı, suçlayıcı değil.
+        - Yaması olan bir işin önerisinde isId alanını o işin kimliğiyle doldur (yamaSatir > 0 olanlar). Yaması yoksa isId boş kalsın.
+        - "gorev" türü yalnız kullanıcının verdiği görevin sonucu içindir.
+        - Derlemesi başarısız olan bir deneyi "işe yaradı" diye sunma; ne öğrenildiğini yaz.
+        - ozet: 2-4 cümle, gecenin en önemli sonucu ilk cümlede.
+        - Daha önce reddedilen öneriler (tekrarlama): \(Self.reddedilenler().map { "\($0.proje): \($0.baslik)" }.joined(separator: "; "))
+        - Türkçe yaz, Türkçe karakterleri (ş, ç, ö, ü, ğ, ı, İ) mutlaka koru.
+
+        \(veri)
+        """
+        var rapor: GeceRaporu?
+        if !limitDoldu, let s = try? await ClaudeRunner.calistir(istek: istek, model: ayar.yoneticiModeli,
+                                                                sema: Self.raporSemasi, zamanAsimi: 600),
+           let y = s.yapisal {
+            rapor = Self.raporCoz(y, gecerliIsler: Dictionary(uniqueKeysWithValues: c.isler.map { ($0.id, $0) }),
+                                  gorevVar: c.gorev != nil)
+        }
+        // Rapor yazılamazsa (limit, hata): işçilerin bulgularını doğrudan listele
+        if rapor == nil { rapor = Self.duzRapor(isler, c) }
+        guncelle { $0.rapor = rapor; $0.not = nil }
+        if let r = rapor {
+            try? Self.markdown(r, c).write(to: klasor.appendingPathComponent("rapor.md"), atomically: true, encoding: .utf8)
+        }
+    }
+
+    private static func raporCoz(_ y: [String: Any], gecerliIsler: [String: GeceIsi], gorevVar: Bool) -> GeceRaporu? {
+        guard let ozet = y["ozet"] as? String, let liste = y["oneriler"] as? [[String: Any]] else { return nil }
+        let oneriler: [GeceOnerisi] = liste.enumerated().compactMap { n, m in
+            guard var t = (m["tur"] as? String).flatMap(GeceOnerisi.Tur.init(rawValue:)),
+                  let baslik = m["baslik"] as? String, let aciklama = m["aciklama"] as? String else { return nil }
+            if t == .gorev && !gorevVar { t = .iyilestirme }
+            var isId = m["isId"] as? String
+            // "Uygula" yalnız kopyada denenmiş değişikliği sunan maddelerde
+            if let i = isId, (gecerliIsler[i]?.yamaSatir ?? 0) == 0 || !(t == .iyilestirme || t == .gorev) { isId = nil }
+            return GeceOnerisi(id: "o\(n + 1)", tur: t, proje: m["proje"] as? String ?? "", baslik: baslik,
+                               aciklama: aciklama, kanit: (m["kanit"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                               onem: onemAdi(m["onem"] as? String), isId: isId)
+        }
+        return GeceRaporu(ozet: ozet, oneriler: oneriler)
+    }
+
+    private static func duzRapor(_ isler: [[String: Any]], _ c: GeceCalismasi) -> GeceRaporu {
+        var oneriler: [GeceOnerisi] = []
+        for is_ in isler {
+            let isId = is_["isId"] as? String
+            let yamali = (is_["yamaSatir"] as? Int ?? 0) > 0
+            for b in is_["bulgular"] as? [[String: Any]] ?? [] {
+                guard let t = (b["tur"] as? String).flatMap(GeceOnerisi.Tur.init(rawValue:)),
+                      let baslik = b["baslik"] as? String else { continue }
+                oneriler.append(GeceOnerisi(id: "o\(oneriler.count + 1)", tur: t, proje: is_["proje"] as? String ?? "",
+                                            baslik: baslik, aciklama: b["aciklama"] as? String ?? "",
+                                            kanit: b["kanit"] as? String, onem: onemAdi(b["onem"] as? String),
+                                            isId: yamali && (t == .iyilestirme || t == .gorev) ? isId : nil))
+            }
+        }
+        return GeceRaporu(ozet: "Rapor yazıcısı çalışamadı; işçilerin bulguları olduğu gibi listelendi.", oneriler: oneriler)
+    }
+
+    private static func markdown(_ r: GeceRaporu, _ c: GeceCalismasi) -> String {
+        var m = "# Gece raporu — \(Tarih.uzun.string(from: c.baslangic))\n\n\(r.ozet)\n"
+        for t in GeceOnerisi.Tur.allCases {
+            let l = r.oneriler.filter { $0.tur == t }
+            guard !l.isEmpty else { continue }
+            m += "\n## \(t.ad)\n"
+            for o in l {
+                m += "\n### \(o.baslik) (\(o.proje), \(o.onem))\n\(o.aciklama)\n"
+                if let k = o.kanit { m += "\nKanıt: \(k)\n" }
+                if let i = o.isId { m += "\nYama: isler/\(i)/yama.diff\n" }
+            }
+        }
+        return m
+    }
+
+    // MARK: - Sabah kararları
+
+    /// Sabah saati geldiyse ve rapor hazırsa bir kez bildir (Mac başında değilsen telefona da gider)
+    func sabahKontrol() {
+        guard let c = calisma, !c.bildirildi, c.durum == .bitti || c.durum == .hata, Date.now >= c.sabah else { return }
+        let icerik = UNMutableNotificationContent()
+        icerik.title = "Gece raporu hazır"
+        let sayi = c.rapor?.oneriler.count ?? 0
+        icerik.body = c.rapor.map { "\(sayi) madde. \($0.ozet)" } ?? (c.not ?? "Gece tamamlanamadı.")
+        icerik.userInfo = ["sekme": Sekme.gece.rawValue]
+        Bildirim.gonder(icerik, id: "gece-\(c.id)")
+        guncelle { $0.bildirildi = true }
+    }
+
+    func yama(_ isId: String, gece: String) -> String {
+        let url = Self.kok.appendingPathComponent(gece).appendingPathComponent("isler/\(isId)/yama.diff")
+        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+
+    /// Önerinin yamasını gerçek projeye uygular (yalnız kullanıcının onayıyla çağrılır). Hata metni döner.
+    func uygula(_ oneriId: String, gece: String) async -> String? {
+        guard var g = gece == calisma?.id ? calisma : Self.oku(gece),
+              let i = g.rapor?.oneriler.firstIndex(where: { $0.id == oneriId }),
+              let o = g.rapor?.oneriler[i], let isId = o.isId else { return "Öneri bulunamadı." }
+        let yama = Self.kok.appendingPathComponent(gece).appendingPathComponent("isler/\(isId)/yama.diff")
+        let proje = Paths.projeler.appendingPathComponent(o.proje)
+        let hata = await Self.arkaPlanda { () -> String? in
+            guard FileManager.default.fileExists(atPath: yama.path) else { return "Yama dosyası yok." }
+            let git = FileManager.default.fileExists(atPath: proje.appendingPathComponent(".git").path)
+            let kontrol = Self.komut("/usr/bin/git", ["-C", proje.path, "apply", "--check", "--whitespace=nowarn", yama.path])
+            if kontrol.kod == 0 {
+                let s = Self.komut("/usr/bin/git", ["-C", proje.path, "apply", "--whitespace=nowarn", yama.path])
+                return s.kod == 0 ? nil : String(s.cikti.prefix(400))
+            }
+            // Proje gece boyunca değiştiyse üç yönlü birleştirme dene (yalnız git deposunda)
+            guard git else { return "Yama artık temiz uygulanmıyor:\n\(kontrol.cikti.prefix(400))" }
+            let s = Self.komut("/usr/bin/git", ["-C", proje.path, "apply", "--3way", "--whitespace=nowarn", yama.path])
+            return s.kod == 0 ? nil : "Çakışma var; çakışan dosyalarda <<<<<<< işaretleri bırakıldı:\n\(s.cikti.prefix(400))"
+        }
+        g.rapor?.oneriler[i].karar = hata == nil ? .uygulandi : nil
+        g.rapor?.oneriler[i].kararNotu = hata
+        kaydetGece(g)
+        if hata == nil { Memory.gunlugeEkle("Gece Ajanı önerisi uygulandı (\(o.proje)): \(o.baslik)") }
+        return hata
+    }
+
+    func reddet(_ oneriId: String, gece: String) {
+        guard var g = gece == calisma?.id ? calisma : Self.oku(gece),
+              let i = g.rapor?.oneriler.firstIndex(where: { $0.id == oneriId }), let o = g.rapor?.oneriler[i] else { return }
+        g.rapor?.oneriler[i].karar = .reddedildi
+        kaydetGece(g)
+        var l = Self.reddedilenler()
+        l.append(Reddedilen(proje: o.proje, baslik: o.baslik, tarih: .now))
+        JSONDosya.yaz(Self.reddedilenlerDosyasi, Array(l.suffix(200)))
+    }
+
+    /// Öneriyi sohbete taşır
+    func konus(_ oneriId: String, gece: String) {
+        guard let g = gece == calisma?.id ? calisma : Self.oku(gece),
+              let o = g.rapor?.oneriler.first(where: { $0.id == oneriId }) else { return }
+        var m = "Gece Ajanı şunu yazdı (\(o.proje), \(o.tur.ad.lowercased())): \(o.baslik)\n\n\(o.aciklama)"
+        if let k = o.kanit { m += "\n\nKanıt: \(k)" }
+        if let i = o.isId { m += "\n\nYama: \(Self.kok.path)/\(gece)/isler/\(i)/yama.diff" }
+        m += "\n\nBunu konuşalım: ne düşünüyorsun?"
+        AppState.shared.sekme = .sohbet
+        AppState.shared.gonder(m)
+    }
+
+    private func kaydetGece(_ g: GeceCalismasi) {
+        JSONDosya.yaz(Self.kok.appendingPathComponent(g.id).appendingPathComponent("calisma.json"), g)
+        if calisma?.id == g.id { calisma = g }
+        if secili?.id == g.id { secili = g }
+    }
+
+    private static func reddedilenler() -> [Reddedilen] {
+        JSONDosya.oku(reddedilenlerDosyasi, [Reddedilen].self) ?? []
+    }
+
+    // MARK: - Uyanık tutma
+
+    /// Gece boyunca sistem uykusunu engeller (ekran kararabilir). Kapak kapanırsa macOS yine uyutur.
+    private func uyanikTut(_ ac: Bool) {
+        if ac {
+            guard uyanik?.isRunning != true else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+            p.arguments = ["-i", "-s", "-w", "\(ProcessInfo.processInfo.processIdentifier)"]
+            try? p.run()
+            uyanik = p
+        } else {
+            uyanik?.terminate()
+            uyanik = nil
+        }
+    }
+}
+
+// MARK: - Dosya işleri, sandbox, süreç
+
+extension GeceAjani {
+    /// Kopyaya alınmayan derleme çıktıları. Bağımlılıklar (node_modules, Pods, .venv) kopyalanır: işçi derleyip
+    /// test edebilsin; APFS klonu olduğu için ek yer kaplamaz.
+    nonisolated static let haricler: Set<String> = [
+        ".build", "build", "DerivedData", ".next", ".nuxt", "dist", ".turbo", ".expo", "__pycache__", ".dart_tool",
+        ".cache", "coverage", ".parcel-cache", ".svelte-kit",
+    ]
+
+    nonisolated static func arkaPlanda<T: Sendable>(_ is_: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { c in
+            DispatchQueue.global(qos: .utility).async { c.resume(returning: is_()) }
+        }
+    }
+
+    /// APFS klonuyla kopya (dosyalar değişene kadar ek yer kaplamaz)
+    nonisolated static func kopyala(_ kaynak: URL, _ hedef: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: hedef, withIntermediateDirectories: true)
+        let anahtarlar: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let gezgin = fm.enumerator(at: kaynak, includingPropertiesForKeys: anahtarlar) else { return }
+        let kok = kaynak.standardizedFileURL.path
+        for case let url as URL in gezgin {
+            let d = try? url.resourceValues(forKeys: Set(anahtarlar))
+            let goreli = String(url.standardizedFileURL.path.dropFirst(kok.count + 1))
+            let hedefUrl = hedef.appendingPathComponent(goreli)
+            if d?.isSymbolicLink == true {
+                try? fm.copyItem(at: url, to: hedefUrl)
+            } else if d?.isDirectory == true {
+                if haricler.contains(url.lastPathComponent) { gezgin.skipDescendants(); continue }
+                try? fm.createDirectory(at: hedefUrl, withIntermediateDirectories: true)
+            } else {
+                try? fm.copyItem(at: url, to: hedefUrl)
+            }
+        }
+    }
+
+    /// Kopyayı uzaktan kopar ve o anki hâlini (commit'lenmemişler dahil) "gece-taban" olarak işaretle.
+    nonisolated static func tabanHazirla(_ k: URL) -> String? {
+        let fm = FileManager.default
+        let gitYolu = k.appendingPathComponent(".git")
+        var klasorMu: ObjCBool = false
+        if fm.fileExists(atPath: gitYolu.path, isDirectory: &klasorMu), !klasorMu.boolValue {
+            // Worktree: .git asıl depoyu gösteren bir dosya; asıl depoya dokunmamak için bağımsız depo aç
+            try? fm.removeItem(at: gitYolu)
+        }
+        let git = ["-C", k.path, "-c", "user.name=Gece Ajanı", "-c", "user.email=gece@macasistan.local",
+                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+        if !fm.fileExists(atPath: gitYolu.path) {
+            let s = komut("/usr/bin/git", ["-C", k.path, "init", "-q"])
+            if s.kod != 0 { return "git init: \(s.cikti.prefix(200))" }
+        }
+        for uzak in komut("/usr/bin/git", ["-C", k.path, "remote"]).cikti.split(separator: "\n") {
+            _ = komut("/usr/bin/git", ["-C", k.path, "remote", "remove", String(uzak)])
+        }
+        _ = komut("/usr/bin/git", git + ["add", "-A"])
+        let s = komut("/usr/bin/git", git + ["commit", "-q", "--no-verify", "--allow-empty", "-m", "gece-taban"])
+        if s.kod != 0 { return "git commit: \(s.cikti.prefix(200))" }
+        _ = komut("/usr/bin/git", ["-C", k.path, "tag", "-f", "gece-taban"])
+        return nil
+    }
+
+    /// Kopyadaki değişiklikleri yama dosyasına yazar; değişen satır sayısını döner (değişiklik yoksa nil)
+    nonisolated static func yamaCikar(_ k: URL, hedef: URL, profil: URL) -> Int? {
+        // Kopyanın .git'i işçinin elindeydi: git'i de sandbox içinde ve yapılandırmadan gelen komutlar
+        // (fsmonitor, hook, harici diff, textconv) kapalı çalıştır
+        let git = ["-C", k.path, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                   "-c", "core.untrackedCache=false", "-c", "diff.external=", "-c", "core.pager=cat"]
+        _ = komut("/usr/bin/git", git + ["add", "-A"], profil: profil)
+        let sayi = komut("/usr/bin/git", git + ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "gece-taban"],
+                         profil: profil).cikti
+            .split(separator: "\n").reduce(0) { t, satir in
+                let p = satir.split(separator: "\t")
+                return t + (p.count >= 2 ? (Int(p[0]) ?? 1) + (Int(p[1]) ?? 0) : 0)
+            }
+        guard sayi > 0 else { try? FileManager.default.removeItem(at: hedef); return nil }
+        let d = komut("/usr/bin/git", git + ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "gece-taban"],
+                      profil: profil)
+        try? d.cikti.write(to: hedef, atomically: true, encoding: .utf8)
+        return sayi
+    }
+
+    nonisolated static func komut(_ yol: String, _ arg: [String], profil: URL? = nil) -> (kod: Int32, cikti: String) {
+        let p = Process()
+        if let profil {
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+            p.arguments = ["-f", profil.path, yol] + arg
+            var env = ProcessInfo.processInfo.environment
+            env["GIT_CONFIG_NOSYSTEM"] = "1"
+            env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+            p.environment = env
+        } else {
+            p.executableURL = URL(fileURLWithPath: yol)
+            p.arguments = arg
+        }
+        let boru = Pipe()
+        p.standardOutput = boru
+        p.standardError = boru
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return (-1, error.localizedDescription) }
+        let veri = boru.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: veri, as: UTF8.self))
+    }
+
+    /// İşçilerin çalıştığı macOS sandbox profili
+    nonisolated static func profil(_ gece: URL) -> String {
+        let h = Paths.home.path
+        func kac(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
+        // ~/.claude'un yalnız oturum kayıtları yazılabilir: settings.json, CLAUDE.md, skills, plugins ve ~/.claude.json
+        // (hook, MCP sunucusu) gündüz oturumlarında kilitsiz çalışacağı için kapalı
+        let claudeAlt = ["projects", "todos", "shell-snapshots", "statsig", "session-env", "debug", "file-history",
+                         "plans", "paste-cache"].map { "\(h)/.claude/\($0)" }
+        let yazilabilir = [gece.path, "\(h)/Library/Caches", "\(h)/Library/Developer", "\(h)/Library/org.swift.swiftpm",
+                           "\(h)/.swiftpm", "\(h)/.npm", "\(h)/.cache", "\(h)/.bun", "\(h)/Library/pnpm", "\(h)/.gradle",
+                           "\(h)/.cocoapods"] + claudeAlt
+        // Kimlik bilgileri, çerezler, posta (.env kullanıcının isteğiyle okunabilir kalır)
+        let gizli = [".ssh", ".aws", ".gnupg", ".docker", ".kube", ".config/gh", ".config/gcloud", ".azure",
+                     ".macasistan/apns", "Library/Cookies", "Library/Safari", "Library/Mail", "Library/Messages",
+                     "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",
+                     "Library/Application Support/Arc"].map { "(subpath \"\(kac("\(h)/\($0)"))\")" }
+        let gizliDosya = [".netrc", ".npmrc", ".git-credentials", ".pypirc", ".macasistan/uzak.json",
+                          ".macasistan/push-kuyrugu.json"].map { "(literal \"\(kac("\(h)/\($0)"))\")" }
+        return """
+        (version 1)
+        (allow default)
+        ; Ev klasörüne ve paket yöneticisi dizinlerine yazma kapalı
+        (deny file-write* (subpath "\(kac(h))") (subpath "/opt/homebrew") (subpath "/usr/local") (subpath "/Applications"))
+        (allow file-write*
+          \(yazilabilir.map { "(subpath \"\(kac($0))\")" }.joined(separator: "\n  ")))
+        ; Claude Code hafıza notları gündüz oturumlarına bağlam olarak girer: yazılamaz
+        (deny file-write* (regex #"^\(NSRegularExpression.escapedPattern(for: h))/\\.claude/projects/[^/]+/memory(/|$)"))
+        ; Gizli anahtarlar okunamaz
+        (deny file-read*
+          \((gizli + gizliDosya).joined(separator: "\n  ")))
+        ; Başka süreçlere sinyal (kill) ve uygulamalara Apple Event yok; tmux oturumlarına bağlanamaz
+        (deny signal (target others))
+        (deny appleevent-send)
+        (deny process-exec (literal "/usr/bin/osascript") (literal "/usr/bin/osacompile") (literal "/usr/bin/open")
+          (literal "/usr/bin/shortcuts") (literal "/usr/bin/automator"))
+        (deny network-outbound (remote unix-socket (path-regex #"^/private/tmp/tmux-")))
+        """
+    }
+
+    /// Claude Code izin kuralları: dışarıya yazan, deploy eden ya da sistemi değiştiren komutlar
+    nonisolated static let yasaklar: [String] = [
+        "git push", "git remote", "gh", "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "telnet",
+        "npm publish", "yarn publish", "pnpm publish", "cargo publish", "pod trunk", "twine",
+        "supabase", "firebase", "vercel", "netlify", "wrangler", "fly", "heroku", "railway", "eas", "expo publish",
+        "fastlane", "xcrun altool", "xcrun notarytool", "psql", "mysql", "mongosh", "redis-cli", "stripe",
+        "osascript", "open", "launchctl", "sudo", "kill", "pkill", "killall", "tmux", "caffeinate", "pmset",
+        "shutdown", "reboot", "defaults write", "security", "crontab", "brew",
+    ].map { "Bash(\($0):*)" }
+
+    struct Calisma: Sendable {
+        var basarili: Bool
+        var yapisal: [String: Any]? { yapisalVeri.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
+        var yapisalVeri: Data?
+        var maliyet: Double
+        var token: Int
+        var hata: String?
+        var limit: Bool
+    }
+
+    /// Sandbox içinde `claude -p`
+    nonisolated static func claude(istek: String, sistem: String, model: String, cwd: URL, ekDizinler: [URL],
+                                   sema: String, butce: Double, zamanAsimi: TimeInterval, profil: URL, gunluk: URL,
+                                   oturum: String, pidDosyasi: URL, surecler: SurecListesi, devam: Bool = false) async -> Calisma {
+        guard let claude = ClaudeRunner.yol else {
+            return Calisma(basarili: false, maliyet: 0, token: 0, hata: "claude bulunamadı", limit: false)
+        }
+        var args = ["-f", profil.path, claude, "-p", "--output-format", "json", "--model", model,
+                    "--strict-mcp-config", "--setting-sources", "", "--permission-mode", "bypassPermissions",
+                    devam ? "--resume" : "--session-id", oturum, "--append-system-prompt", sistem, "--json-schema", sema,
+                    "--max-budget-usd", String(format: "%.2f", butce)]
+        for d in ekDizinler { args += ["--add-dir", d.path] }
+        args += ["--disallowedTools"] + yasaklar
+
+        return await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+                p.arguments = args
+                p.currentDirectoryURL = cwd
+                var env = ProcessInfo.processInfo.environment
+                env["MACASISTAN_BRAIN"] = "1"
+                env["MACASISTAN_GECE"] = "1"
+                env["PATH"] = "\(Paths.home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+                env.removeValue(forKey: "TMUX")
+                p.environment = env
+                let girdi = Pipe(), cikti = Pipe()
+                if !devam || !FileManager.default.fileExists(atPath: gunluk.path) {
+                    FileManager.default.createFile(atPath: gunluk.path, contents: nil)
+                }
+                let gunlukYazici = try? FileHandle(forWritingTo: gunluk)
+                _ = try? gunlukYazici?.seekToEnd()
+                p.standardInput = girdi
+                p.standardOutput = cikti
+                p.standardError = gunlukYazici ?? FileHandle.nullDevice
+                do { try p.run() } catch {
+                    cont.resume(returning: Calisma(basarili: false, maliyet: 0, token: 0, hata: error.localizedDescription, limit: false))
+                    return
+                }
+                surecler.ekle(p)
+                try? "\(p.processIdentifier)".write(to: pidDosyasi, atomically: true, encoding: .utf8)
+                DispatchQueue.global().async {
+                    try? girdi.fileHandleForWriting.write(contentsOf: Data(istek.utf8))
+                    try? girdi.fileHandleForWriting.close()
+                }
+                let bekci = DispatchWorkItem { if p.isRunning { p.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + zamanAsimi, execute: bekci)
+                let veri = cikti.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                bekci.cancel()
+                surecler.cikar(p)
+                try? FileManager.default.removeItem(at: pidDosyasi)
+                try? gunlukYazici?.write(contentsOf: veri)
+                try? gunlukYazici?.close()
+
+                guard let j = try? JSONSerialization.jsonObject(with: veri) as? [String: Any] else {
+                    let hata = p.terminationReason == .uncaughtSignal ? "Durduruldu ya da süre doldu" : "Çıktı okunamadı (kod \(p.terminationStatus))"
+                    cont.resume(returning: Calisma(basarili: false, maliyet: 0, token: 0, hata: hata, limit: false))
+                    return
+                }
+                let maliyet = j["total_cost_usd"] as? Double ?? 0
+                let u = j["usage"] as? [String: Any] ?? [:]
+                let token = ["input_tokens", "output_tokens", "cache_creation_input_tokens"].reduce(0) { $0 + (u[$1] as? Int ?? 0) }
+                let sonuc = j["result"] as? String ?? ""
+                let hataMi = j["is_error"] as? Bool == true
+                let kucuk = sonuc.lowercased()
+                let limit = (j["api_error_status"] as? Int) == 429
+                    || (hataMi && kucuk.contains("limit") && (kucuk.contains("reset") || kucuk.contains("usage")))
+                let yapisal = j["structured_output"].flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                cont.resume(returning: Calisma(basarili: !hataMi && yapisal != nil, yapisalVeri: yapisal, maliyet: maliyet,
+                                               token: token, hata: hataMi ? String((sonuc.isEmpty ? "\(j["subtype"] ?? "hata")" : sonuc).prefix(300)) : nil,
+                                               limit: limit))
+            }
+        }
+    }
+
+    /// MacAsistan yeniden açıldığında önceki açılıştan kalan işçi süreçlerini durdur
+    nonisolated static func yetimleriDurdur(_ gece: URL) {
+        let fm = FileManager.default
+        var pidler = [gece.appendingPathComponent("plan.pid")]
+        for is_ in (try? fm.contentsOfDirectory(at: gece.appendingPathComponent("isler"), includingPropertiesForKeys: nil)) ?? [] {
+            pidler.append(is_.appendingPathComponent("pid"))
+        }
+        for dosya in pidler {
+            guard let s = try? String(contentsOf: dosya, encoding: .utf8), let pid = Int32(s.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
+            let ad = komut("/bin/ps", ["-p", "\(pid)", "-o", "command="]).cikti
+            if ad.contains("claude") { kill(pid, SIGTERM) }
+            try? fm.removeItem(at: dosya)
+        }
+    }
+
+    /// Bitmiş gecenin derleme çıktılarını sil (kopyalar ve yamalar kalır)
+    nonisolated static func derlemeCiktilariniSil(_ gece: URL) {
+        let fm = FileManager.default
+        for is_ in (try? fm.contentsOfDirectory(at: gece.appendingPathComponent("isler"), includingPropertiesForKeys: nil)) ?? [] {
+            try? fm.removeItem(at: is_.appendingPathComponent("derived"))
+            for h in ["node_modules", ".build", "DerivedData", "build"] {
+                try? fm.removeItem(at: is_.appendingPathComponent("kopya").appendingPathComponent(h))
+            }
+        }
+    }
+
+    /// 3 günden eski gecelerin kopyaları silinir (rapor ve yamalar kalır); 60 günden eskiler tümden silinir
+    nonisolated static func eskileriTemizle() {
+        let fm = FileManager.default
+        for g in (try? fm.contentsOfDirectory(at: kok, includingPropertiesForKeys: [.creationDateKey])) ?? [] {
+            guard let t = (try? g.resourceValues(forKeys: [.creationDateKey]))?.creationDate,
+                  fm.fileExists(atPath: g.appendingPathComponent("calisma.json").path) else { continue }
+            let yas = Date.now.timeIntervalSince(t) / 86400
+            if yas > 60 { try? fm.removeItem(at: g); continue }
+            guard yas > 3 else { continue }
+            if let c = JSONDosya.oku(g.appendingPathComponent("calisma.json"), GeceCalismasi.self), c.aktif { continue }
+            try? fm.removeItem(at: g.appendingPathComponent("kopyalar"))
+            for is_ in (try? fm.contentsOfDirectory(at: g.appendingPathComponent("isler"), includingPropertiesForKeys: nil)) ?? [] {
+                try? fm.removeItem(at: is_.appendingPathComponent("kopya"))
+                try? fm.removeItem(at: is_.appendingPathComponent("derived"))
+            }
+        }
+    }
+}
+
+/// Çalışan işçi süreçleri (durdur düğmesi hepsini sonlandırır)
+final class SurecListesi: @unchecked Sendable {
+    private let kilit = NSLock()
+    private var liste: [Process] = []
+    func ekle(_ p: Process) { kilit.lock(); liste.append(p); kilit.unlock() }
+    func cikar(_ p: Process) { kilit.lock(); liste.removeAll { $0 === p }; kilit.unlock() }
+    func hepsiniDurdur() {
+        kilit.lock(); let l = liste; kilit.unlock()
+        for p in l where p.isRunning { p.terminate() }
+    }
+}

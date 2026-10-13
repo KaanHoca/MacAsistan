@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             TerminalYonetici.shared.geriYukle()
             if Telefon.shared.eslendi { UzakSunucu.shared.baslat(); Telefon.shared.tailscaleYenile() }
             CanliKart.shared.baslat()
+            GeceAjani.shared.hazirla()
             AppState.shared.cokmeBildir(CokmeBekcisi.kontrol())
             if !girisOgesi { AnaPencere.goster() }
         }
@@ -108,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case "sorular": .kartlar
         case "gorevler": .gorevler
         case "ben": .ben
+        case "gece": .gece
         default: .simdi
         }
         Task { @MainActor in AnaPencere.goster(sekme) }

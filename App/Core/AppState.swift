@@ -6,7 +6,7 @@ import UserNotifications
 import WidgetKit
 
 enum Sekme: String, CaseIterable, Identifiable {
-    case simdi = "Şimdi", kartlar = "Sorular", sohbet = "Sohbet", terminal = "Terminal", gorevler = "Yapılacaklar", ben = "Ben"
+    case simdi = "Şimdi", kartlar = "Sorular", sohbet = "Sohbet", terminal = "Terminal", gorevler = "Yapılacaklar", ben = "Ben", gece = "Gece"
     var id: String { rawValue }
     var ikon: String {
         switch self {
@@ -16,6 +16,7 @@ enum Sekme: String, CaseIterable, Identifiable {
         case .terminal: "terminal"
         case .gorevler: "checklist"
         case .ben: "person.crop.circle"
+        case .gece: "moon.stars"
         }
     }
 }

@@ -1,0 +1,118 @@
+import Foundation
+
+// Gece Ajanı: sen uyurken projelerinin yalıtılmış kopyalarında çalışan Claude Code işçileri.
+// Mac ve iPhone ortak modelleri (UzakDurum içinde telefona da gider).
+
+/// Bir işçinin yaptığı (ya da yapacağı) tek iş
+struct GeceIsi: Codable, Identifiable, Hashable {
+    enum Rol: String, Codable, CaseIterable {
+        case kesif, deney, arastirma, sorgu, gorev, inceleme
+        var ad: String {
+            switch self {
+            case .kesif: "Keşif"
+            case .deney: "Deney"
+            case .arastirma: "Araştırma"
+            case .sorgu: "Sorgulama"
+            case .gorev: "Görev"
+            case .inceleme: "İnceleme"
+            }
+        }
+        var ikon: String {
+            switch self {
+            case .kesif: "magnifyingglass"
+            case .deney: "flask"
+            case .arastirma: "globe"
+            case .sorgu: "questionmark.diamond"
+            case .gorev: "hammer"
+            case .inceleme: "checkmark.seal"
+            }
+        }
+        /// Kopyada derleme yapabilen ağır işler: aynı anda yalnız biri çalışır
+        var agir: Bool { self == .deney || self == .gorev || self == .inceleme }
+    }
+    enum Durum: String, Codable { case sirada = "sırada", calisiyor = "çalışıyor", bitti, basarisiz = "başarısız", atlandi = "atlandı" }
+
+    var id: String
+    var rol: Rol
+    var proje: String
+    var baslik: String
+    var talimat: String
+    /// Bu iş, başka bir işin kopyasında ve o bittikten sonra çalışır (görev → inceleme)
+    var sonra: String? = nil
+    var durum: Durum = .sirada
+    var baslangic: Date? = nil
+    var bitis: Date? = nil
+    /// API eşdeğeri maliyet (USD) ve toplam token
+    var maliyet: Double = 0
+    var token: Int = 0
+    var ozet: String? = nil
+    var derleme: String? = nil
+    /// Kopyada değişen satır sayısı (yama varsa)
+    var yamaSatir: Int? = nil
+    var hata: String? = nil
+    /// İşçinin Claude Code oturumu (sabah `claude --resume` ile incelenebilir)
+    var oturum: String? = nil
+}
+
+/// Sabah raporundaki tek madde
+struct GeceOnerisi: Codable, Identifiable, Hashable {
+    enum Tur: String, Codable, CaseIterable {
+        case gorev, eksik, iyilestirme, sorgu, arastirma
+        var ad: String {
+            switch self {
+            case .gorev: "Verdiğin görev"
+            case .eksik: "Eksikler"
+            case .iyilestirme: "Denenen iyileştirmeler"
+            case .sorgu: "Sorguladığım kararlar"
+            case .arastirma: "Araştırma notları"
+            }
+        }
+    }
+    enum Karar: String, Codable { case uygulandi = "uygulandı", reddedildi }
+
+    var id: String
+    var tur: Tur
+    var proje: String
+    var baslik: String
+    var aciklama: String
+    var kanit: String? = nil
+    /// yüksek | orta | düşük
+    var onem: String = "orta"
+    /// Yaması olan işin kimliği: "Uygula" bu işin yamasını gerçek projeye uygular
+    var isId: String? = nil
+    var karar: Karar? = nil
+    var kararNotu: String? = nil
+}
+
+struct GeceRaporu: Codable, Hashable {
+    var ozet: String
+    var oneriler: [GeceOnerisi]
+}
+
+/// Bir gecenin tamamı (~/.macasistan/gece/<id>/calisma.json)
+struct GeceCalismasi: Codable, Identifiable, Hashable {
+    enum Durum: String, Codable {
+        case hazirlaniyor = "hazırlanıyor", planlaniyor = "planlanıyor", calisiyor = "çalışıyor"
+        case raporYaziliyor = "rapor yazılıyor", bitti, durduruldu, hata
+        var aktif: Bool { ![.bitti, .durduruldu, .hata].contains(self) }
+    }
+
+    var id: String
+    var baslangic: Date
+    /// Sabah saati: işler bundan önce biter, rapor bildirimi bu saatte gelir
+    var sabah: Date
+    var bitti: Date? = nil
+    var gorev: String? = nil
+    var projeler: [String]
+    /// Gecelik bütçe (API eşdeğeri USD) ve harcanan
+    var butce: Double
+    var harcanan: Double = 0
+    var token: Int = 0
+    var durum: Durum = .hazirlaniyor
+    var not: String? = nil
+    var isler: [GeceIsi] = []
+    var rapor: GeceRaporu? = nil
+    var bildirildi: Bool = false
+
+    var aktif: Bool { durum.aktif }
+}

@@ -25,6 +25,8 @@ final class Baglanti: ObservableObject {
     @Published var acilacakTerminal: String?
     /// Şimdi panelindeki kutucuklardan sekmeye geçiş
     @Published var sekmeIstegi: MobilSekme?
+    /// "Gece raporu hazır" bildirimine dokununca Gece Ajanı ekranı açılır
+    @Published var geceAcilsin = false
     /// Canlı terminal alıcıları (terminalId → baytlar / yayın bitti)
     private var canliAlicilar: [String: (ArraySlice<UInt8>) -> Void] = [:]
     private var canliBitisleri: [String: () -> Void] = [:]

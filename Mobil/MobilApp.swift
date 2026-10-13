@@ -142,6 +142,12 @@ final class MobilDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
         let eylem = response.actionIdentifier
         guard eylem == "izin-evet" || eylem == "izin-hayir",
               let soru = (bilgi["terminalSorusu"] as? String).flatMap(UUID.init(uuidString:)) else {
+            if bilgi["sekme"] as? String == "Gece" {
+                Task { @MainActor in
+                    Baglanti.shared.sekmeIstegi = .simdi
+                    Baglanti.shared.geceAcilsin = true
+                }
+            }
             completionHandler(); return
         }
         Task {

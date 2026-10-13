@@ -80,6 +80,7 @@ targets:
     sources:
       - Mobil
       - Shared/UzakModeller.swift
+      - Shared/GeceModelleri.swift
       - Shared/ClaudeAktivite.swift
       - Shared/IzinNiyeti.swift
     info:

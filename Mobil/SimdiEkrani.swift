@@ -16,6 +16,7 @@ struct SimdiEkrani: View {
                         if let b = v.duraklatBitis { duraklatmaBandi(b) }
                         if !v.hookKurulu || !v.erisimIzni { kurulumUyarisi(v) }
                         suAn(v)
+                        GeceKarti()
                         odak(v)
                         Grid(horizontalSpacing: 10, verticalSpacing: 10) {
                             GridRow { sorular(v); gorevler(v) }
@@ -43,6 +44,7 @@ struct SimdiEkrani: View {
                 ToolbarItem(placement: .topBarTrailing) { duraklatMenusu }
             }
             .sheet(isPresented: $benAcik) { BenEkrani() }
+            .navigationDestination(isPresented: $baglanti.geceAcilsin) { GeceEkrani() }
             #if DEBUG
             .onAppear { if ProcessInfo.processInfo.environment["MACASISTAN_SEKME"] == "Ben" { benAcik = true } }
             #endif
